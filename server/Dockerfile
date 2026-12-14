@@ -37,7 +37,7 @@ RUN python3 -I /opt/klatchly/fetch.py --version "$BEEPER_VERSION" --sha256 "$BEE
  && python3 -I /opt/klatchly/unpack.py /out/beeper-server /out/cache
 
 # Debian 13. glibc >= 2.34 and libstdc++ (GLIBCXX_3.4.29) needed.
-FROM debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG KLATCHLY_UID
 ARG KLATCHLY_GID
 RUN apt-get update \
