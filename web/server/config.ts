@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SESSION_TTL_MS } from './sessions.js';
+import { PrivateFileError, readSecretFile } from './secretfile.js';
 import { DEFAULT_TRUSTED_PROXIES, parseCidrs, parseHeaderName } from './proxies.js';
 
 function env(name: string, fallback?: string): string {
@@ -106,11 +106,10 @@ export function parseOidc(e: NodeJS.ProcessEnv, origin: string): OidcConfig | nu
   let clientSecret: string | undefined;
   if (e.KLATCHLY_OIDC_CLIENT_SECRET_FILE) {
     try {
-      clientSecret = readFileSync(e.KLATCHLY_OIDC_CLIENT_SECRET_FILE, 'utf8').trim();
-    } catch {
-      throw new Error('KLATCHLY_OIDC_CLIENT_SECRET_FILE cannot be read');
+      clientSecret = readSecretFile(e.KLATCHLY_OIDC_CLIENT_SECRET_FILE);
+    } catch (err) {
+      throw new Error(err instanceof PrivateFileError && err.problem === 'empty' ? 'KLATCHLY_OIDC_CLIENT_SECRET_FILE is empty' : 'KLATCHLY_OIDC_CLIENT_SECRET_FILE cannot be read');
     }
-    if (!clientSecret) throw new Error('KLATCHLY_OIDC_CLIENT_SECRET_FILE is empty');
   }
   const scopes = new Set((e.KLATCHLY_OIDC_SCOPES ?? 'openid').split(/[\s,]+/).filter(Boolean));
   if ([...scopes].some((s) => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(s))) throw new Error('KLATCHLY_OIDC_SCOPES: bad scope');

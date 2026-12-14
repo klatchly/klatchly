@@ -1,6 +1,5 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Hono } from 'hono';
-import { dataPath, jsonObject, log, type Env } from '#core/sdk.js';
+import { jsonObject, log, readPrivateJson, writePrivateJson, type Env } from '#core/sdk.js';
 import type { ExamplePrefs, HelloReply } from '../shapes.js';
 
 // The space's API, mounted by the registry at /api/example/ (paths here are relative to it), behind the passkey
@@ -38,19 +37,18 @@ export function greeting(): string | null {
 /** The stored preference; the default when the file is missing or not what we wrote. */
 export function loadPrefs(): ExamplePrefs {
   try {
-    const raw: unknown = JSON.parse(readFileSync(dataPath(FILE), 'utf8'));
-    if (raw && typeof raw === 'object' && typeof (raw as ExamplePrefs).characters === 'boolean') return { characters: (raw as ExamplePrefs).characters };
+    // Missing: undefined. The parser keeps only what we wrote (anything else: undefined too).
+    const prefs = readPrivateJson(FILE, (raw) => (raw && typeof raw === 'object' && typeof (raw as ExamplePrefs).characters === 'boolean' ? { characters: (raw as ExamplePrefs).characters } : undefined));
+    if (prefs) return prefs;
   } catch {
-    // Missing or unreadable: the default.
+    // Unreadable or not JSON: the default (the next save replaces it).
   }
   return { ...DEFAULT_PREFS };
 }
 
 function savePrefs(p: ExamplePrefs): void {
-  // Write then rename: a crash never leaves half a file. 0600: the data volume is the app's alone.
-  const path = dataPath(FILE);
-  writeFileSync(`${path}.tmp`, JSON.stringify(p), { mode: 0o600 });
-  renameSync(`${path}.tmp`, path);
+  // The sdk's private files: 0600, written whole then renamed (a crash never leaves half a file), nothing logged.
+  writePrivateJson(FILE, p);
 }
 
 export const exampleRoutes = new Hono<Env>()

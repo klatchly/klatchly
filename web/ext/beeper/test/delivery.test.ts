@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import {
   deliveredFor,
   enrichFrame,
+  enrichMessage,
   flushDelivered,
   markDelivered,
   onDeliveryEvent,
@@ -132,6 +133,30 @@ test('(d) groups, other networks and chats upstream does not know: never', async
   });
   await feed(pending({ id: 'e' }), msg({ id: 'e' }), msg({ id: 'e' }));
   assert.equal(deliveredFor('!c1', 'e'), undefined);
+});
+
+test('(g) sendStatus.deliveredToUsers (beeper-server 4.3.36x): delivered from it, groups included, kept and added to reads', async () => {
+  const at = new Date(NOW + 2000).toISOString();
+  const sent = (o: Record<string, unknown> = {}) => msg({ sendStatus: { status: 'SUCCESS', timestamp: at, deliveredToUsers: [PEER] }, ...o });
+  // The live sequence seen on WhatsApp: no status, seen, then SUCCESS carrying the delivery (no repeated upsert).
+  await feed(msg(), msg({ seen: { [ME]: 'x' } }), sent({ seen: { [ME]: 'x' } }));
+  assert.deepEqual(deliveredFor('!c1', 'm1'), { [PEER]: at });
+  // A group: each member listed (ourselves and junk left out), with no chat lookup.
+  setPeerResolver(async () => {
+    throw new Error('not asked');
+  });
+  await feed(msg({ id: 'g1', chatID: 'grp', sendStatus: { status: 'SUCCESS', timestamp: at, deliveredToUsers: ['@a:b', ME, 42, '', '@b:b'] } }));
+  assert.deepEqual(deliveredFor('grp', 'g1'), { '@a:b': at, '@b:b': at });
+  // A read (a page after a restart): the status gives it even with nothing kept.
+  resetDeliveryState();
+  writeFileSync(join(process.env.KLATCHLY_DATA_DIR!, 'delivered.json'), '{"v":1,"items":[]}\n');
+  const m = enrichMessage(sent({ id: 'r1' })) as { delivered?: Record<string, string> };
+  assert.deepEqual(m.delivered, { [PEER]: at });
+  // An empty list, or none: unchanged.
+  const none = msg({ id: 'r2', sendStatus: { status: 'SUCCESS', deliveredToUsers: [] } });
+  assert.equal(enrichMessage(none), none);
+  const frame = JSON.stringify({ type: 'message.upserted', entries: [sent({ id: 'r3' })] });
+  assert.deepEqual((JSON.parse(enrichFrame(frame)) as { entries: { delivered?: unknown }[] }).entries[0]!.delivered, { [PEER]: at });
 });
 
 test('(e) persistence: round trip, age and size bounds', async () => {

@@ -108,7 +108,7 @@ test("accounts: every connector's, with the status it reports, projected to the 
       network: 'WhatsApp',
       status: 'reconnect_required',
       statusText: 'Sign in again',
-      bridge: { type: 'whatsapp', provider: 'cloud' },
+      bridge: { type: 'whatsapp', provider: 'cloud', id: 'b1' },
       user: { fullName: 'Alex Sample', phoneNumber: PHONE },
       capabilities: { reply: 1 },
     },
@@ -174,6 +174,26 @@ test('recent chats: newest activity first, then cut, whatever order and length t
   await r.stop();
 });
 
+test('search chats: every connector on is asked its own chat search, checked and bounded; one that fails is left out', async () => {
+  const asked: unknown[] = [];
+  const found = fakeSource({
+    searchChats: async (q: unknown) => {
+      asked.push(q);
+      return { items: [{ id: 'f:1', accountID: 'fake', title: 'Bình', type: 'single', preview: { text: 'secret' } }, { id: 'f:2', accountID: 'fake', title: 'Bình 2' }, 'junk'], hasMore: false, oldestCursor: null, newestCursor: null } as never;
+    },
+  });
+  const broken = connector({ ...fakeSource({}, 'broken').module, owns: (id) => id.startsWith('b:'), ownsAccount: (id) => id === 'broken', searchChats: async () => Promise.reject(new Error('down')) });
+  const { r, cs } = await started([found.pkg, testPackage({ id: 'broken', order: 20, modules: [broken] })]);
+  const { v, logs } = await logsOf(() => cs.searchChats('  Bình ', 1));
+  assert.deepEqual(asked, [{ query: 'Bình', limit: 1 }]);
+  assert.deepEqual(v.chats, [{ id: 'f:1', accountID: 'fake', title: 'Bình', type: 'single' }]);
+  assert.deepEqual(v.sources.map((s) => [s.id, s.ok]), [['fake', true], ['broken', false]]);
+  assert.match(logs, /chatsources search chats .*count=1/);
+  assert.doesNotMatch(logs, /Bình/);
+  assert.deepEqual(await cs.searchChats('   ', 5), { chats: [], sources: [] });
+  await r.stop();
+});
+
 test('a source that fails is reported and left out; all failing, the error goes on (its connector maps it)', async () => {
   const { main } = build();
   const broken = connector({ ...fakeSource({}, 'broken').module, owns: (id) => id.startsWith('b:'), ownsAccount: (id) => id === 'broken', accounts: async () => Promise.reject(new Error('down')), unreadChats: async () => Promise.reject(new Error('down')) });
@@ -220,5 +240,63 @@ test('login QR: a connector that has one says so; its answer is checked (known s
   assert.deepEqual(await cs.loginQR('fake'), { status: 'waiting' }, 'not a PNG');
   answer = { status: 'weird' };
   assert.deepEqual(await cs.loginQR('fake'), { status: 'none' });
+  await r.stop();
+});
+
+test('logins (2.7): targets and sessions of a connector that has them, checked; nothing of a payload or an id logged', async () => {
+  const { main, otherPkg } = build();
+  const QR = 'sgnl://linkdevice?uuid=made-up-uuid&pub_key=made-up-key';
+  const calls: unknown[] = [];
+  let session: unknown = { id: 'sess-1', target: 'local-net', status: 'waiting_for_display', step: { type: 'display_and_wait', stepID: 's1', instructions: 'Scan\nit', display: { type: 'qr', data: QR } }, secret: 'x' };
+  main.module.login = {
+    targets: async () =>
+      [
+        { id: 'local-net', name: 'Net', provider: 'local', available: true, accountIDs: ['acc-1'], lostAccountIDs: ['acc-0', 'bad id'], hint: { en: 'Open the app', 'bad key': 'x' }, codeLifetime: 60.4, extra: 1 },
+        { id: 'bad id!', name: 'Nope', available: true },
+        { id: 'noname', available: true },
+      ] as never,
+    start: async (req) => (calls.push(['start', req]), session as never),
+    state: async (id) => (calls.push(['state', id]), session as never),
+    submit: async (id, stepID, fields) => (calls.push(['submit', id, stepID, fields]), session as never),
+    cancel: async (id) => void calls.push(['cancel', id]),
+  };
+  const { r, cs } = await started([main.pkg, otherPkg]);
+  const { v: acc } = await logsOf(() => cs.accounts());
+  assert.deepEqual(acc.sources.map((x) => [x.id, !!x.login]), [['fake', true], ['other', false]]);
+  const { v: t } = await logsOf(() => cs.loginTargets());
+  assert.deepEqual(t.targets, [{ source: 'fake', id: 'local-net', name: 'Net', provider: 'local', accountIDs: ['acc-1'], lostAccountIDs: ['acc-0'], available: true, hint: { en: 'Open the app' }, codeLifetime: 60 }]);
+  assert.deepEqual(t.sources, [{ id: 'fake', login: true, ok: true }]);
+
+  const { v: s, logs } = await logsOf(() => cs.startLogin('fake', { target: 'local-net', accountID: 'acc-1' }));
+  assert.deepEqual(s, { id: 'sess-1', target: 'local-net', status: 'waiting_for_display', step: { type: 'display_and_wait', stepID: 's1', instructions: 'Scan\nit', display: { type: 'qr', data: QR } } });
+  assert.deepEqual(calls.at(-1), ['start', { target: 'local-net', accountID: 'acc-1' }]);
+  assert.match(logs, /chatsources login started pkg=board id=fake status=waiting_for_display step=display_and_wait/);
+  for (const leak of [QR, 'acc-1', 'sess-1', 'made-up']) assert.ok(!logs.includes(leak), leak);
+  assert.equal(await cs.startLogin('other', { target: 'x' }), null, 'no login there');
+  await assert.rejects(cs.startLogin('fake', {}), (e: unknown) => e instanceof ConnectorError && e.status === 400);
+  await assert.rejects(cs.startLogin('fake', { target: 'a/b' }), (e: unknown) => e instanceof ConnectorError && e.code === 'bad_target');
+
+  session = { id: 'sess-1', target: 'local-net', status: 'waiting_for_input', step: { type: 'user_input', stepID: 's2', fields: [{ id: 'phone', type: 'tel', label: 'Phone', initialValue: 'x' }, { id: 'bad id' }] } };
+  assert.deepEqual((await cs.loginState('fake', 'sess-1'))!.step, { type: 'user_input', stepID: 's2', fields: [{ id: 'phone', type: 'tel', label: 'Phone' }] });
+  await logsOf(() => cs.submitLogin('fake', 'sess-1', 's2', { phone: '+15550100000' }));
+  assert.deepEqual(calls.at(-1), ['submit', 'sess-1', 's2', { phone: '+15550100000' }]);
+  await assert.rejects(cs.submitLogin('fake', 'sess-1', 's2', { 'bad id': 'x' }), (e: unknown) => e instanceof ConnectorError && e.code === 'bad_fields');
+  await assert.rejects(cs.loginState('fake', 'has space'), (e: unknown) => e instanceof ConnectorError && e.status === 404);
+
+  // Checked: a QR payload too long is not shown, control characters go, an unknown status fails; no id: 502.
+  session = { id: 'sess-1', target: 'local-net', status: 'weird', step: { type: 'display_and_wait', stepID: 's3', display: { type: 'qr', data: 'x'.repeat(5000) } }, error: { code: 'bad code!', message: 'Timed\u0000out' } };
+  assert.deepEqual(await cs.loginState('fake', 'sess-1'), { id: 'sess-1', target: 'local-net', status: 'failed', step: { type: 'display_and_wait', stepID: 's3', display: { type: 'nothing' } }, error: { code: 'failed', message: 'Timed out' } });
+  // Checking whether it went through (2.8): passed on while under way only.
+  session = { id: 'sess-1', target: 'local-net', status: 'waiting_for_display', verifying: true };
+  assert.deepEqual(await cs.loginState('fake', 'sess-1'), { id: 'sess-1', target: 'local-net', status: 'waiting_for_display', verifying: true });
+  session = { id: 'sess-1', target: 'local-net', status: 'complete', verifying: true };
+  assert.deepEqual(await cs.loginState('fake', 'sess-1'), { id: 'sess-1', target: 'local-net', status: 'complete' });
+  session = { id: 'sess-1', target: 'local-net', status: 'waiting_for_display', verifying: 'yes' };
+  assert.equal((await cs.loginState('fake', 'sess-1'))!.verifying, undefined);
+  session = { target: 'local-net', status: 'complete' };
+  await assert.rejects(cs.loginState('fake', 'sess-1'), (e: unknown) => e instanceof ConnectorError && e.status === 502);
+  assert.equal((await logsOf(() => cs.cancelLogin('fake', 'sess-1'))).v, true);
+  assert.deepEqual(calls.at(-1), ['cancel', 'sess-1']);
+  assert.equal(await cs.cancelLogin('other', 'sess-1'), false);
   await r.stop();
 });

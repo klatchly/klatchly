@@ -1,5 +1,5 @@
 import type { Attachment, ConnectorShape, Message, Upstream } from '#core/sdk.js';
-import { upstreamToken, upstreamUrl } from './upstream.js';
+import { notifyUnauthorized, upstreamToken, upstreamUrl } from './upstream.js';
 
 // Beeper's media: Matrix content URIs (mxc://), relayed from beeper-server's /v1/assets/serve (moved from the
 // core's media.ts, which keeps the relay's headers: type allowlist, disposition, sandbox).
@@ -78,6 +78,8 @@ export const mxcMedia: NonNullable<ConnectorShape['media']> = {
     const url = ref.key.slice('mxc|'.length);
     if (!ref.key.startsWith('mxc|') || !isAllowedMediaUrl(url)) return { status: 400, headers: {}, body: null };
     const up = await fetch(serveUrl(url), { headers: { ...headers, Authorization: `Bearer ${upstreamToken()}` }, redirect: 'manual', signal });
+    // The token refused (signed out): health.ts checks at once.
+    if (up.status === 401) notifyUnauthorized();
     const out: Record<string, string | undefined> = {};
     up.headers.forEach((v, k) => (out[k] = v));
     return { status: up.status, headers: out, body: up.body };

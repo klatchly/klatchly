@@ -7,12 +7,15 @@ import type { PackageInfo, SpaceInfo } from '#core/extension.js';
 export const accountsPackage = {
   id: 'accounts',
   // 1.1: a source's sign-in QR code on the account page. 1.2: a page of Settings (Settings → Networks) instead of
-  // a sidebar button.
-  version: '1.2.0',
+  // a sidebar button. 1.3: a connector's own setup (ConnectorUI.setup) on its account's page, or a card of its own.
+  // 1.4: accounts no longer listed kept as missing, alerts for accounts in trouble, Reconnect (ChatSources logins).
+  // 1.5: a login whose source restarted mid-step shows "Checking the connection…" (LoginSession.verifying).
+  version: '1.5.0',
   // ModuleContext.chatSources (extension API 1.1); ChatSources.loginQR (1.10); Settings places and counts, a space
   // without a button (1.14).
-  // 1.16: its capability declarations (network / listen / files / spawns, below).
-  klatchly: '^2.0',
+  // 1.16: its capability declarations (network / listen / files / spawns, below). 2.5: the connectors' setups. 2.7:
+  // the connectors' logins (ChatSources.startLogin…). 2.8: a login being checked after its source was lost (verifying).
+  klatchly: '^2.8',
   // No config: on whenever it is built in, with whatever connectors are on.
   config: [],
   // Capabilities (1.16): its own file in the data volume (the 'since' of each account); no connection of its own.

@@ -88,6 +88,18 @@ Every connector adapts its network to the canonical model of `server/connector.t
   allow user links, or list none), rich text as HTML (`server/richtext.ts`), a `senderName` that is missing or a raw
   `@local:server` id meaning "unknown" (`server/names.ts`), empty `capabilities` meaning "no restrictions known",
   and the `org.matrix.msc3245.voice` capability key for voice notes.
+- **Attachment capabilities.** A connector should declare, on each chat, what files its network takes:
+  `capabilities.attachments`, one entry per slot (`m.image`, `m.video`, `m.audio`, `m.file`, `fi.mau.gif`) with the
+  accepted types (`mimeTypes`, type → level, `1` or more accepted), whether a caption goes with it (`caption`) and
+  the largest size in bytes (`maxSize`). The composer then offers only what can go ("Send as file" for a type the
+  network takes only as a file, "Too large for this network" over `maxSize`), forwarding checks the same plan, and
+  the composer's photo shrinking (upcoming) re-encodes a picture over `maxSize` to fit. `attachments: {}` says "no
+  files": nothing is offered. A chat that declares no capabilities at all has no known limits: every file is offered
+  and only the connector's `send` (or the network) refuses it, once it is uploaded, which the user sees as a failed
+  send. Declare only what `send` really delivers, from the network's documentation. Examples: zalo
+  (`ext/zalo/server/model.ts`, `ZALO_PHOTO_CAPABILITIES`: photos within 10 MB, with a caption, once its gateway can
+  send them) and lark (`ext/lark/server/model.ts`, `LARK_MEDIA_ATTACHMENTS`: Lark's documented limits with their
+  sources, declared as `{}` while it sends no attachments). Reference: [extension-api.md](extension-api.md), section 6.
 
 ### Server half
 
@@ -197,6 +209,7 @@ by `order` then id, pages in the order of the array.
 - **Sensitive settings** (a key, where data goes): guard the server route with the sdk's `requireStepUp` (403
   `{ error: 'step_up' }` without a recent sign-in or confirmation) and show the core's confirmation box on the page
   (`useStepUp`, `StepUpBox`, `isStepUpError` from `client/src/sdk.ts`).
+  Keeping a credential: [extension-api.md, section 7](extension-api.md#7-storing-credentials-and-secrets).
 
 ## 2. Security model
 
@@ -350,11 +363,17 @@ fields asks for `klatchly: '^2.0'`.
   (the example's `greeting()` does). The example reads its variable when asked, so a change needs no restart of the
   module; reading at startup is fine too.
 - **Secrets are files, never values in variables.** Declare a variable holding the path (`KLATCHLY_X_KEY_FILE`, also in
-  `files`), mounted as a Compose secret at `/run/secrets/…`, and read it with `node:fs`. A `check()` can keep the
-  package off while the file is missing or empty (`hermes`: "key file missing or empty (KLATCHLY_HERMES_KEY_FILE)").
-- **State** goes in the data volume through `dataPath(name)`: a plain `*.json` name (`[a-z0-9][a-z0-9._-]*\.json`,
-  no path), one file per need, named after the package. Write then rename, mode `0600` (as the example's
-  `savePrefs`). Check what you read back: drop unknown fields, fall back to defaults.
+  `files`), mounted as a Compose secret at `/run/secrets/…`, and read it with the sdk's `readSecretFile` (API 2.6:
+  trimmed, bounded, an error that never shows the content). A `check()` can keep the package off while the file is
+  missing or empty (`hermes`: "key file missing or empty (KLATCHLY_HERMES_KEY_FILE)").
+- **State** goes in the data volume: a plain `*.json` name (`[a-z0-9][a-z0-9._-]*\.json`, no path), one file per
+  need, named after the package, read and written with the sdk's `readPrivateJson` and `writePrivateJson` (API 2.6:
+  0600, whole, atomic, nothing logged; as the example's `savePrefs`), never with your own file code. Check what you
+  read back: drop unknown fields, fall back to defaults.
+- **Credentials and secrets** (keys, OAuth tokens, an app's secret): the rules in
+  [extension-api.md, section 7, "Storing credentials and secrets"](extension-api.md#7-storing-credentials-and-secrets)
+  (never returned by an API, never logged, changes behind a step-up, the server's configuration first, no encryption
+  at rest).
 - Settings → Extensions also has a server-wide switch for every package (kept in `/data/extensions.json`): turning
   a package off turns off what requires it, at once, without a restart.
 
@@ -511,7 +530,7 @@ compiled with the core.
 
 Two kinds of version:
 
-- **`EXTENSION_API`** (`server/extension.ts`, today 2.1.0) versions what packages build on: `server/sdk.ts`,
+- **`EXTENSION_API`** (`server/extension.ts`, today 2.6.0; history in `docs/extension-api.md`) versions what packages build on: `server/sdk.ts`,
   `client/src/sdk.ts` (since 1.15), and the module contracts (`server/extension.ts`, `server/registry.ts`,
   `server/connector.ts`, `client/src/extension.ts`, and every declaration they refer to).
 - **A package's `version`** (`x.y.z`) versions what other packages use of it: its `api.ts`.

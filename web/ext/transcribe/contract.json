@@ -1,5 +1,5 @@
 {
- "version": "1.0.0",
+ "version": "1.0.1",
  "entries": {
   "ext/transcribe/api.ts#TranscribeAudio": "interface TranscribeAudio",
   "ext/transcribe/api.ts#TranscribeAudio.data": "data:Uint8Array",

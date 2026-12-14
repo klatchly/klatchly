@@ -100,6 +100,25 @@ export interface ConnectorUI extends ConnectorTraits {
     list: (chat: ConnectorChat) => readonly ConnectorChatAction[];
     Dialog: Chunk<ComponentType<ConnectorChatActionProps>>;
   };
+  /**
+   * Its own setup (credentials, sign-in, options), for an accounts page instead of a Settings entry of its own:
+   * Settings → Networks shows `Panel` on the page of its accounts (an account whose source is this connector), and
+   * from a card of its own while it lists none. A lazy component without props; its server routes guard sensitive
+   * changes as any Settings page does (requireStepUp). (2.5.0)
+   */
+  setup?: {
+    Panel: Chunk<ComponentType>;
+  };
+}
+
+/** A connector's setup as an accounts page gets it (sdk useConnectorSetups). (2.5.0) */
+export interface ConnectorSetup {
+  /** The connector's id: the `source` of its accounts. */
+  id: string;
+  /** Its network's name, as shown. */
+  name: string;
+  icon: ComponentType<{ size?: number; label?: string }>;
+  Panel: Chunk<ComponentType>;
 }
 
 /** A chat as a connector's entries see it (ConnectorUI.chatActions). (2.1.0) */
@@ -359,6 +378,20 @@ export type PackageFrame = { type: string } & Readonly<Record<string, unknown>>;
 export interface ClientPackage extends PackageInfo {
   modules: readonly ClientModule[];
   settings?: readonly SettingsSection[];
+  /**
+   * A banner over the chat list (under its header), shown while its package is on: on the launch path, so keep it
+   * small (a query and a line), and render null when there is nothing to say. For a state the user must act on
+   * outside a chat (a source signed out…), with a link to the package's Settings page. Since API 2.4.
+   */
+  Banner?: ComponentType;
+  /**
+   * With `Banner`: a hook (on the launch path) giving the ids of the connectors whose unavailability its banner already
+   * explains now (a source signed out…). The core's notice over the chat list ("… is unavailable") then leaves them
+   * out, so the two never say the same thing twice; a conversation of such a source keeps its own notice. Called on
+   * every render whatever the package's state (the rules of hooks), with `on`: whether its package is on (off: ask
+   * nothing, cover nothing). Since API 2.4.
+   */
+  useCoveredSources?: (on: boolean) => readonly string[];
   /**
    * Its server half's frames, by type (one of its modules' ids, or that id and a dot): what to refresh. Called
    * while its package is on, on the launch path (keep it to cache invalidations).

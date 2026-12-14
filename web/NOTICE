@@ -39,6 +39,7 @@ Summary (direct dependencies, versions at the time of writing):
     @simplewebauthn/server   MIT
     openid-client            MIT
     ws                       MIT
+    uqr                      MIT (QR code matrix for the accounts page's Reconnect; no dependencies)
     web-push                 MPL-2.0
     sharp                    Apache-2.0; its prebuilt binaries bundle libvips and other libraries
                              under LGPL-3.0-or-later (@img/sharp-libvips-*), see their package folders

@@ -11,6 +11,7 @@ import { useSheetDrag } from './sheet';
 import { ChatsSkeleton } from './Skeleton';
 import { api } from './endpoints';
 import { chatPlace, chatsQuery, filteredPlaceholder, keys, lowPriorityQuery, removeChat, upsertChat, type Pages } from './cache';
+import { SourcesNotice } from './SourcesNotice';
 import { fillDone, shouldFill } from './refreshpolicy';
 import { canArchive, canLowPriority } from './caps';
 import { prefetchChat } from './prefetch';
@@ -152,6 +153,7 @@ export function ChatList({ activeID, view }: { activeID?: string; view: ListView
         <UnreadFilter />
         <NetworkFilter />
       </div>
+      <SourcesNotice />
       {query ? (
         <SearchResults query={query} accounts={accounts} activeID={activeID} onMenu={setMenu} />
       ) : view === 'archive' ? (
@@ -584,6 +586,7 @@ function ChatRow({ chat, active, onMenu }: { chat: Chat; active: boolean; onMenu
       className={`chat-row ${active ? 'active' : ''} ${unread ? 'unread' : ''}`}
       data-testid="chat-row"
       data-chat-id={chat.id}
+      data-stale={chat.stale ? 'true' : undefined}
       {...touch}
       onPointerEnter={(e) => {
         if (e.pointerType === 'mouse') hover.current = window.setTimeout(() => prefetchChat(qc, chat), 80);

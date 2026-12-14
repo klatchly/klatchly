@@ -1,0 +1,4 @@
+# Only what the Dockerfile copies: no __pycache__, tests or editor files in the build context.
+*
+!fetch.py
+!unpack.py

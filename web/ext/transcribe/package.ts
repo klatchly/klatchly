@@ -8,9 +8,10 @@ import type { AugmentationScope, PackageInfo } from '#core/extension.js';
 
 export const transcribePackage = {
   id: 'transcribe',
-  version: '1.0.0',
-  // 1.23: ChatReader.readAudio and the message menu of an audio attachment (MessageMenuSlotProps.audio).
-  klatchly: '^2.0',
+  version: '1.0.1',
+  // 1.23: ChatReader.readAudio and the message menu of an audio attachment (MessageMenuSlotProps.audio). 2.6: its
+  // settings and keys through the sdk's private files, the server's key through readSecretFile.
+  klatchly: '^2.6',
   // The server's provider, all optional (Settings → Transcription adds others): NVIDIA's hosted Riva with the key in a
   // file (unset: no server provider), its model (a preset id or an NVCF function id) and language ('' : automatic).
   optionalConfig: ['KLATCHLY_TRANSCRIBE_NVIDIA_KEY_FILE', 'KLATCHLY_TRANSCRIBE_NVIDIA_MODEL', 'KLATCHLY_TRANSCRIBE_NVIDIA_LANGUAGE'],

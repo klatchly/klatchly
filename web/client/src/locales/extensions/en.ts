@@ -16,6 +16,7 @@ const messages = {
   chatSources: 'reads your accounts, the titles and figures of your chats (never a message)',
   sends: 'sends messages in your name (what you share to it)',
   bearer: 'answers devices that hold a token of its own',
+  publicApi: 'answers callers without a session, from anywhere (its own sign-in: tokens, OAuth)',
   // Its declared capabilities (PackageInfo network / listen / files / spawns): variables are named, never their values.
   network: (to: string) => `Connects to: ${to}`,
   noNetwork: 'No connection of its own',

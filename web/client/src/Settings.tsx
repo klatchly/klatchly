@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { OVERSIZED_PHOTOS, type OversizedPhotos } from '../../server/prefkeys';
+import { setPrefs, usePrefs } from './prefs';
 import { useLocation } from 'wouter';
 import type { ExtensionsDetails } from '../../server/extension';
 import { api, request } from './endpoints';
@@ -221,6 +223,9 @@ export function SettingsMain({ onSignOut }: { onSignOut: () => Promise<void> }) 
             <NotificationsRow />
             <SessionRow onSignOut={onSignOut} />
           </Group>
+          <Group title={t.settings.groupSending}>
+            <OversizedPhotosRow />
+          </Group>
           {/* Last, in its own group (Sécurité): loaded after the page, it must not push down a block opened by its anchor. */}
           <Lazy>
             <SignInRow />
@@ -393,6 +398,40 @@ function NotificationsRow() {
         </div>
       )}
       <Note text={note} />
+    </Row>
+  );
+}
+
+/**
+ * Photos too large for a network (server/prefs.ts, every device): offer to reduce them on their chip, or reduce
+ * them as soon as they are attached (client/src/shrink.ts). Never chosen: "Offer" (the chip explains once).
+ */
+function OversizedPhotosRow() {
+  const t = useT();
+  const qc = useQueryClient();
+  const q = usePrefs();
+  const { busy, note, run } = useRun();
+  const value: OversizedPhotos = q.data?.oversizedPhotos ?? 'ask';
+  const label: Record<OversizedPhotos, string> = { ask: t.settings.oversizedAsk, auto: t.settings.oversizedAuto };
+  return (
+    <Row block="photos" label={t.settings.oversizedPhotos} help={<p className="settings-hint">{t.settings.oversizedHelp}</p>}>
+      <div className="lang-picker" role="radiogroup" aria-labelledby="set-l-photos">
+        {OVERSIZED_PHOTOS.map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="radio"
+            aria-checked={q.isSuccess && v === value}
+            className={`text-btn ${q.isSuccess && v === value ? 'primary' : ''}`}
+            data-testid={`photos-${v}`}
+            disabled={busy || !q.isSuccess}
+            onClick={() => run(() => setPrefs(qc, { oversizedPhotos: v }))}
+          >
+            {label[v]}
+          </button>
+        ))}
+      </div>
+      <Note text={note ?? (q.isError ? t.settings.failed : undefined)} />
     </Row>
   );
 }

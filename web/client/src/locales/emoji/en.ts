@@ -3,7 +3,8 @@ import type { CategoryId } from '../../emoji';
 // Search words of the reaction picker's emoji (emoji.ts), English. Every file of this folder is a language (its file
 // name the code); the picker searches the words of all of them, whatever the interface language. One line per
 // emoji: the emoji, a space, its words; emoji without a line are found by their category's words. Words are
-// matched by prefix, ignoring case and accents.
+// matched by prefix, ignoring case and accents; a whole word ranks the emoji first, and the earlier it comes in the
+// line, the higher (put what the emoji is first: "❤️ heart love red", "🫶 hands heart love").
 
 export interface EmojiWords {
   names: string;
@@ -122,7 +123,7 @@ export default {
 🤏 pinch small
 ✌️ victory peace
 🤞 fingers crossed luck
-🫰 heart fingers money
+🫰 fingers heart money
 🤟 love you
 🤘 rock horns
 🤙 call me shaka
@@ -136,7 +137,7 @@ export default {
 🖖 vulcan
 👏 clap applause bravo
 🙌 raise hands hooray
-🫶 heart hands love
+🫶 hands heart love
 👐 open hands
 🤲 palms up
 🤝 handshake deal

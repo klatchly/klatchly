@@ -1,6 +1,6 @@
 import type { PackageAbout } from '#core/extension.js';
 import * as en from './en.js';
-import type { BeeperAbout, BeeperMatrix } from './en.js';
+import type { BeeperAbout, BeeperMatrix, BeeperStatus } from './en.js';
 import * as fr from './fr.js';
 
 // Beeper's strings: one file per language in this folder (en.ts the reference), each listed here; a language
@@ -9,6 +9,7 @@ export interface BeeperLocale {
   about: BeeperAbout;
   discreetNote: string;
   matrix: BeeperMatrix;
+  status: BeeperStatus;
 }
 const languages: Readonly<Record<string, BeeperLocale>> = { en, fr };
 
@@ -21,4 +22,6 @@ export const beeperAbout: PackageAbout = { name: byLang((l) => l.about.name), de
 export const beeperDiscreetNote = byLang((l) => l.discreetNote);
 /** Joining and leaving Matrix rooms (its client half: New chat, room links, the chat menu), by language. */
 export const beeperMatrix = byLang((l) => l.matrix);
-export type { BeeperMatrix };
+/** beeper-server's state: the banner, Settings → Beeper's title, the server's notifications; by language. */
+export const beeperStatusText = byLang((l) => l.status);
+export type { BeeperMatrix, BeeperStatus };

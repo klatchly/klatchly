@@ -28,6 +28,7 @@
 /* This chat's settings in the ✨ menu and in the header popover (AssistMenu.tsx). */
 .assist-more { color: var(--muted); font-size: 13.5px !important; border-top: 1px solid var(--line) !important; border-radius: 0 0 8px 8px !important; margin-top: 4px; }
 .assist-settings { display: grid; gap: 6px; padding: 4px 10px 8px; font-size: 13.5px; }
+.assist-field-help { margin: -2px 0 4px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .assist-settings select, .assist-settings textarea { font: inherit; font-size: 16px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); resize: vertical; }
 .assist-settings .text-btn { justify-self: end; }
 .assist-head { margin-left: auto; display: flex; min-width: 0; max-width: 45%; }

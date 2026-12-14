@@ -8,7 +8,7 @@
 // menu (its page Langues de traduction leaves it and comes back; a tab showing that page falls back to the menu); llm
 // off asks first and takes writing along (and llm's pages, Fournisseurs and Modèles par défaut, leave the menu); writing on again offers to turn llm on too; llm on alone says writing stayed off
 // and offers it; accounts (0.15.6) says what it reads, and off and on again its count is asked again at once; the
-// default connector cannot be turned off; each space of the build's packages (configured offline: its fake service)
+// last connector on cannot be turned off (any other can); each space of the build's packages (configured offline: its fake service)
 // off and on again takes its sidebar button away and back in the other tab. Each card's badges are its modules' types.
 // Whatever the list: the packages named here (llm, writing, accounts) are public ones; a package's own card (its
 // scope said plainly…) is checked by its scripts (ext/<id>/test/).
@@ -85,8 +85,10 @@ const serverOn = (page) => page.evaluate(async () => (await (await fetch('/api/e
       `${p.id}: state, version, description and modules as the server has them`,
     );
   }
-  check(/API d’extension 1\.\d+\.\d+/.test(await page.textContent('[data-testid=ext-api]')), 'the extension API version');
-  check((await page.textContent('[data-testid=ext-version-writing]')) === '1.2.0', 'a package version');
+  const apiText = await page.textContent('[data-testid=ext-api]');
+  check(/^\d+\.\d+\.\d+$/.test(server.api) && apiText === `API d’extension ${server.api}`, `the extension API version, as the server has it (${apiText})`);
+  const writingVersion = server.packages.find((p) => p.id === 'writing')?.version;
+  check(/^\d+\.\d+\.\d+$/.test(writingVersion ?? '') && (await page.textContent('[data-testid=ext-version-writing]')) === writingVersion, `a package version (writing ${writingVersion})`);
   check(/Modèles de langage \^1\.2 ✓/.test(await page.textContent('[data-testid=ext-requires-writing]')), 'writing: requires llm (by its name) ^1.2 ✓');
   check(/Aide à l’écriture/.test(await page.textContent('[data-testid=ext-requiredby-llm]')), 'llm: required by writing help');
   const badges = (id) => page.$$eval(`[data-testid=ext-${id}] [data-testid=ext-badge]`, (b) => b.map((x) => x.textContent).join(','));
@@ -99,14 +101,33 @@ const serverOn = (page) => page.evaluate(async () => (await (await fetch('/api/e
   check((await page.textContent('[data-testid=ext-scope-writing]')).includes('seulement quand vous le demandez'), "writing: 'on-demand' said plainly");
   check((await page.textContent('[data-testid=ext-reads-accounts]')).includes('lit vos comptes'), 'accounts: what it reads, said plainly');
 
-  // The default connector stays; each space's package, configured (its fake service), can be switched.
-  check(await page.isDisabled('[data-testid=ext-toggle-beeper]'), 'beeper: switch disabled');
-  check((await page.textContent('[data-testid=ext-why-beeper]')).includes('source de discussions par défaut'), 'beeper: why it stays');
+  // A package that is on can be switched off unless the server keeps it (the last connector on: Klatchly does not
+  // run without one), and then the card says why; a package that is off, unless it cannot be turned on. beeper is a
+  // connector among others in this build, so its switch follows the same rule (Extensions.tsx: disabled = !can).
+  for (const p of server.packages) {
+    if (p.state === 'off') continue;
+    const can = p.state === 'on' ? p.canDisable : p.canEnable;
+    const why = await page.$(`[data-testid=ext-why-${p.id}]`);
+    check(
+      (await page.isDisabled(`[data-testid=ext-toggle-${p.id}]`)) === !can && (p.state !== 'on' || !!why === !!p.keep),
+      `${p.id}: switch ${can ? 'enabled' : 'disabled'}${p.keep ? `, and why (${p.keep})` : ''}, as the server says`,
+    );
+  }
+  const beeper = server.packages.find((p) => p.id === 'beeper');
+  const connectorsOn = server.packages.filter((p) => p.state === 'on' && p.modules.some((m) => m.type === 'connector'));
+  check(beeper.state === 'on' && beeper.canDisable === connectorsOn.length > 1, `beeper: kept only as the last connector on (${connectorsOn.map((p) => p.id).join(',')})`);
+  if (beeper.keep) check((await page.textContent('[data-testid=ext-why-beeper]')).includes('dernière source de discussions'), 'beeper: why it stays');
   for (const sp of sps) check((await state(page, sp.pkg)) === 'on' && !(await page.isDisabled(`[data-testid=ext-toggle-${sp.pkg}]`)), `${sp.pkg}: on, its switch enabled`);
   const allOn = await serverOn(page);
-  // ✨ is writing's, and that of any other package with an on-demand augmentation (its entries in the composer's
-  // menu): with one of those on, the button stays when writing goes.
-  const sparkleStays = server.packages.some((p) => !['writing', 'llm'].includes(p.id) && p.modules.some((m) => m.type === 'augmentation' && m.scope === 'on-demand'));
+  // ✨ shows the composer entries of the client augmentations that have one (Composer.tsx: `composer` slots, those
+  // available in this chat). The server does not describe those slots: in this build only writing has one in the
+  // offline test chat (agents' shows only in a chat with an agent; ask and transcribe are on-demand too, but their
+  // entries are the header chip and the message menu). So ✨ goes with writing.
+  const sparkleStays = false;
+  // What requires llm (by its card's name, in the server's order): it goes off with llm and stays off after.
+  const nameOfCard = (id) => page.textContent(`#ext-h-${id}`);
+  const needLlm = [];
+  for (const p of server.packages) if (p.requires.some((d) => d.id === 'llm')) needLlm.push(await nameOfCard(p.id));
   await shot(page, 'extensions-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
   await shot(page, 'extensions-desktop-dark');
@@ -163,18 +184,25 @@ const serverOn = (page) => page.evaluate(async () => (await (await fetch('/api/e
   check((await state(page, 'writing')) === 'disabled', 'writing stays off');
   await page.waitForSelector('[data-testid=ext-offer-llm]');
   const still = await page.textContent('[data-testid=ext-offer-llm] [data-testid=ext-offer-text]');
-  check(still === 'Toujours à l’arrêt : Aide à l’écriture. L’activer aussi ?', `offers what stayed off (${still})`);
+  const stillWant = `Toujours à l’arrêt : ${needLlm.join(', ')}. ${needLlm.length > 1 ? 'Les activer' : 'L’activer'} aussi ?`;
+  check(needLlm.includes('Aide à l’écriture') && still === stillWant, `offers what stayed off (${still})`);
   await shot(page, 'extensions-offer');
   await page.click('[data-testid=ext-offer-llm] [data-testid=ext-offer-ok]');
   check(await waitState(page, 'writing', 'on'), 'writing on from the offer');
   check(await waitVisible(other, '[data-testid=assist-btn]', true), 'other tab: ✨ back again');
 
-  // accounts off: the polling of its count stops in the other tab; on again, the count is asked at once.
+  // accounts off: the polling of its count stops in the other tab; on again, the count is asked at once. A package
+  // that requires it (lark: its setup shows on accounts' Networks page) goes along after a confirmation, and is
+  // offered back once accounts is on again.
   await page.click('[data-testid=ext-toggle-accounts]');
+  if (await page.waitForSelector('[data-testid=ext-confirm-accounts]', { timeout: 1500 }).then(() => true, () => false)) await page.click('[data-testid=ext-confirm-accounts] [data-testid=ext-confirm-ok]');
   check(await waitState(page, 'accounts', 'disabled'), 'accounts: off');
+  if (allOn.split(',').includes('lark')) check(await waitState(page, 'lark', 'disabled'), 'lark: off with accounts');
   const before = asked.length;
   await page.click('[data-testid=ext-toggle-accounts]');
   check(await waitState(page, 'accounts', 'on'), 'accounts: on again');
+  if (await page.waitForSelector('[data-testid=ext-offer-accounts]', { timeout: 1500 }).then(() => true, () => false)) await page.click('[data-testid=ext-offer-accounts] [data-testid=ext-offer-ok]');
+  if (allOn.split(',').includes('lark')) check(await waitState(page, 'lark', 'on'), 'lark: on again from the offer');
   for (const t0 = Date.now(); asked.length === before && Date.now() - t0 < 10000; ) await other.waitForTimeout(100);
   check(asked.length > before && asked.every((m) => m === 'GET'), `other tab: its count asked again at once (${asked.length - before})`);
   // Each space's package off: its sidebar button leaves the other tab (and the buttons of what goes with it); on

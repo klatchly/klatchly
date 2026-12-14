@@ -100,7 +100,7 @@ export function assistPrompt(mode: Mode, draft: string, opts: { target?: Target;
         'conversation below; use the conversation to choose pronouns, register and tone, and write it the way a native ' +
         `speaker would text it. Whatever languages the conversation uses (the user's own earlier messages included), the ` +
         `output is always in ${LANG_NAMES[opts.target ?? 'vi']}, never the draft unchanged.` +
-        (opts.address ? ` How the user addresses the other person (follow it): ${opts.address}` : '')
+        (opts.address ? ` The user's note about the other person and how they address each other (follow it): ${opts.address}` : '')
       : TASKS[mode];
   const keep = opts.keep?.length ? `\nThese mentions must stay exactly as written: ${opts.keep.map((k) => `@${k}`).join(', ')}.` : '';
   const conv =

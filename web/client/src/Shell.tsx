@@ -12,7 +12,7 @@ import { disablePush, isIOS, isStandalone, resyncPush } from './push';
 import { localized, useLang, useT } from './i18n';
 import { Lazy } from './lazy';
 import { Conversation, SettingsMain, SettingsMenu } from './screens';
-import { handleFrame, isSpaceLink, preloadAugmentation, settingsSection, spaceAt, spaces, useActiveSpaces, useAugmentations, useLowPriorityShown, useSettingsSections, useSpacesOff } from './registry';
+import { handleFrame, isSpaceLink, preloadAugmentation, settingsSection, spaceAt, spaces, useActiveSpaces, useAugmentations, useBanners, useLowPriorityShown, useSettingsSections, useSpacesOff } from './registry';
 import { settingsAt, settingsHref, type SettingsPlace } from './settingsroute';
 import { MessagesSkeleton } from './Skeleton';
 import { NewChatButton } from './NewChatButton';
@@ -191,6 +191,7 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
             </button>
           </span>
         </header>
+        <PackageBanners />
         <ChatList activeID={chatID} view={view} />
         </>
         )}
@@ -222,6 +223,20 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
           ),
       )}
     </div>
+  );
+}
+
+/** The packages' banners over the chat list (ClientPackage.Banner): a package's own failure stays its own. */
+function PackageBanners() {
+  const list = useBanners();
+  return (
+    <>
+      {list.map(({ pkg, Banner }) => (
+        <Lazy key={`banner-${pkg}`} failed={null}>
+          <Banner />
+        </Lazy>
+      ))}
+    </>
   );
 }
 

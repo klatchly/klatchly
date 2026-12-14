@@ -1,0 +1,55 @@
+/* Settings → Beeper (Setup.tsx): one column, phone first (44 px targets), the core's tokens (light and dark). */
+.bsetup { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
+.bsetup-para { margin: 0; overflow-wrap: anywhere; }
+.bsetup-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; overflow-x: auto; }
+.bsetup-step { flex: 1 1 0; min-width: 56px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); text-align: center; }
+.bsetup-step-dot {
+  width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  border: 2px solid var(--line); background: var(--pane); font-size: 12px; font-weight: 700;
+}
+.bsetup-step-label { overflow-wrap: anywhere; }
+.bsetup-step.done .bsetup-step-dot { border-color: var(--accent); color: var(--accent); }
+.bsetup-step.current { color: var(--text); font-weight: 600; }
+.bsetup-step.current .bsetup-step-dot { border-color: var(--accent); background: var(--accent); color: var(--pane); }
+.bsetup-card .space-h { text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--text); flex-wrap: wrap; }
+.bsetup-state { font-weight: 700; }
+.bsetup-state.signed-out, .bsetup-state.token-rejected, .bsetup-state.down { color: var(--danger); }
+.bsetup-state.ready { color: var(--accent); }
+.bsetup-facts { margin: 0; display: grid; grid-template-columns: 1fr; gap: 6px; }
+.bsetup-fact { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; min-width: 0; }
+.bsetup-fact dt { color: var(--muted); flex-shrink: 0; }
+.bsetup-fact dd { margin: 0; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.bsetup-card .text-btn { align-self: flex-start; }
+.bsetup-alert {
+  margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--text); font-weight: 600; overflow-wrap: anywhere;
+}
+.bsetup-error { margin: 0; color: var(--danger); overflow-wrap: anywhere; }
+.bsetup-section { display: flex; flex-direction: column; gap: 10px; }
+.bsetup-section .set-group-title { margin-top: 8px; }
+.bsetup-form { display: flex; flex-direction: column; gap: 10px; }
+.bsetup-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.bsetup-label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.bsetup-input {
+  width: 100%; box-sizing: border-box; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--pane); color: var(--text); font: inherit; font-size: 16px;
+}
+.bsetup-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.bsetup-code { font-size: 22px; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
+.bsetup-wide { min-height: 44px; align-self: stretch; }
+.bsetup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bsetup-actions .text-btn { min-height: 44px; flex: 1 1 140px; }
+.bsetup-verification { gap: 10px; }
+/* Seven emojis: rows of 4 and 3, big, each with its name. */
+.bsetup-emojis { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 6px; }
+.bsetup-emoji { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.bsetup-emoji-glyph { font-size: 40px; line-height: 1.1; }
+.bsetup-emoji-name { font-size: 12.5px; color: var(--muted); text-align: center; overflow-wrap: anywhere; }
+.bsetup-decimals { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: 0.15em; text-align: center; font-variant-numeric: tabular-nums; }
+.bsetup-recovery { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.bsetup-recovery summary { min-height: 32px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.bsetup-recovery[open] { display: flex; flex-direction: column; gap: 10px; }
+
+/* Once ready: the local bridges that lost their account, with a link to Settings → Networks. */
+.bsetup-lost { margin-top: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.bsetup-lost-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }

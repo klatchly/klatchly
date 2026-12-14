@@ -5,9 +5,24 @@
 // POST /__reset (every fake back to its start), POST /__inject (an incoming message in the test chat: the text is
 // the body), POST /__inject/group (the same in the WhatsApp group), POST /__inject/react ({ mid, key, remove }: our reaction "from another device"), GET /__calls (the
 // reads the fakes were asked for since the reset, harness.mjs) and POST /__<name>, the hooks the packages' fakes
-// register (harness.mjs hook(): an incoming message on their network…).
+// register (harness.mjs hook(): an incoming message on their network…). POST /__down ('1', or '0' to come back):
+// beeper-server lost its session (2026-11-27): every call answers 401, the WebSocket is refused and the open ones
+// drop; the reset brings it back.
 // With R_ACCOUNTS=1 (the accounts dashboard's script, ext/accounts/test/accounts.e2e.cjs): more accounts, one of
 // them in trouble, and a few empty chats on them.
+// beeper-server's own setup (GET /v1/app/setup, the sign-in and verification routes: Settings → Beeper,
+// ext/beeper/test/setup.e2e.cjs): ready with the offline token; POST /__beeper/signout makes it lose its session
+// (no token works, its sockets close, it waits for a sign-in: code 123456 gives the token offline-token-2), POST
+// /__beeper/phone-accepts is the other device accepting the verification asked (the emojis are then ready).
+// With R_BRIDGES=1 (the Reconnect script, ext/accounts/test/reconnect.e2e.cjs): a Signal account on a local bridge
+// (local-signal), the bridges (GET /v1/bridges), their logins, and login sessions (a QR code whose wait ends when the
+// phone "scans": POST /__beeper/phone-scans, a new Signal account listed); POST /__beeper/lose-signal makes
+// beeper-server stop listing the Signal account (as on 2026-11-27). GET …/login-flows is counted (never to be asked).
+// POST /__beeper/phone-scans-restart: the phone scans, then beeper-server restarts at once (4.3.284 panics right
+// after a local bridge's login, 2026-12-01): the wait's connection dropped, its login sessions forgotten, every call
+// dropped for 1.5 s.
+// With R_LOST=1 too (ext/accounts/test/lostbridge.e2e.cjs): the Signal account is lost from the start (never listed),
+// only its chat tells the app it existed, as after the deploy that brings Reconnect.
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { calls, hookFor, resetCalls } from './harness.mjs';
@@ -16,6 +31,7 @@ import { clip, pdf, picture, size, voice } from './media.mjs';
 export const TEST_CHAT = '!test:beeper.local';
 const SELF = '@sam:beeper.local';
 const MANY = process.env.R_ACCOUNTS === '1';
+const WITH_BRIDGES = process.env.R_BRIDGES === '1';
 const PAGE = 20;
 
 // ── People and accounts ──
@@ -60,7 +76,26 @@ const CONTACTS = {
   discordgo: [P.kai],
   line: [P.lena],
 };
+const SIGNAL = { accountID: 'local-signal_ba_RkFLRTE', bridge: { id: 'local-signal', type: 'signal', provider: 'local' }, network: 'Signal', user: { id: 'fake-signal', fullName: 'Sam Example', phoneNumber: '+15550100001' }, status: 'connected' };
+if (WITH_BRIDGES) ACCOUNTS.push(SIGNAL);
 const NETWORK = Object.fromEntries(ACCOUNTS.map((a) => [a.accountID, a.network]));
+// What /v1/accounts lists now (R_BRIDGES: the Signal account can be lost, a new one signed in); reset to ACCOUNTS.
+const LOST = process.env.R_LOST === '1';
+const startListed = () => ACCOUNTS.filter((a) => !(LOST && a === SIGNAL));
+let listed = startListed();
+const bridgeState = { sessions: new Map(), held: [], flowsAsked: 0, n: 0, restartingUntil: 0 };
+/** A route's answer that drops the connection instead (beeper-server restarting). */
+const DROP = -1;
+const BRIDGE_LIST = () => {
+  const out = new Map();
+  for (const a of ACCOUNTS) if (a.bridge) out.set(a.bridge.id, { ...a.bridge, displayName: a.network, network: a.network });
+  // A network whose sign-in is a browser's (cookies): "in the Beeper app".
+  if (WITH_BRIDGES) out.set('instagramgo', { id: 'instagramgo', type: 'instagramgo', provider: 'cloud', displayName: 'Instagram', network: 'Instagram' });
+  return [...out.values()].map((b) => {
+    const accounts = listed.filter((a) => a.bridge?.id === b.id);
+    return { ...b, activeAccountCount: accounts.length, supportsMultipleAccounts: false, status: 'available', accounts };
+  });
+};
 
 // ── Media ──
 
@@ -170,6 +205,8 @@ function build() {
     extra(6, 'discordgo', { type: 'group', isMuted: true });
     return { chats, messages, uploads: new Map() };
   }
+  // R_BRIDGES: a chat on the Signal account (the app learns the account from it even while it is not listed).
+  if (WITH_BRIDGES) chat('!signal:beeper.local', { accountID: SIGNAL.accountID, title: 'Signal friend', lastActivity: new Date(now - 3 * 3600_000).toISOString() }, [P.robin]);
 
   // The test chat (on the Beeper account, archived, as on a real account where it is kept out of the way): a long history, our messages
   // with read and sent ticks, an edit, a deletion, a reply, a voice note, a PDF, a link, and an album of three
@@ -308,6 +345,74 @@ const latest = (list) => [...list].reverse().find((m) => m.type !== 'REACTION' &
 // ── Live events ──
 
 const sockets = new Set();
+
+// ── beeper-server's setup: signed in, signed out, verification ──
+
+const TOKENS = ['offline-token', 'offline-token-2'];
+const freshAuth = () => ({ tokens: new Set(['offline-token']), setup: 'ready', requestID: null, verifications: new Map(), ids: 0, syncAfter: 0, deviceID: 'OFFLINEDEV' });
+let auth = freshAuth();
+const bearerOf = (req) => (req.headers.authorization ?? '').replace(/^Bearer /, '');
+const authed = (req) => !down && auth.tokens.has(bearerOf(req));
+const setupJson = () => ({
+  state: auth.setup,
+  ...(auth.setup === 'needs-login' ? {} : { matrix: { userID: SELF, deviceID: auth.deviceID, homeserver: 'https://matrix.beeper.local' } }),
+  e2ee: {
+    initialized: auth.setup !== 'needs-login',
+    secretStorage: true,
+    crossSigning: true,
+    verified: auth.setup === 'ready' || auth.setup === 'needs-first-sync',
+    secrets: { masterKey: true, selfSigningKey: true, userSigningKey: true, megolmBackupKey: auth.setup === 'ready', recoveryKey: true },
+    keyBackup: true,
+    firstSyncDone: auth.setup === 'ready',
+    hasBackedUpRecoveryKey: true,
+  },
+});
+/** The setup routes: an answer, or null for the other routes. */
+function setupRoute(req, p, body) {
+  const m = req.method;
+  // Public, as beeper-server's.
+  if (p === '/v1/info') return [200, { app: { name: 'beeper-server (offline fake)', version: '0.0.0' } }];
+  if (p === '/v1/app/setup' && m === 'GET') {
+    // The session lost (/__down): no token works, it waits for a sign-in, as beeper-server then answers.
+    if (down) return req.headers.authorization ? [401, { code: 'UNAUTHORIZED' }] : [200, { ...setupJson(), state: 'needs-login', matrix: undefined }];
+    if (req.headers.authorization ? !authed(req) : auth.setup !== 'needs-login') return [401, { code: 'UNAUTHORIZED' }];
+    if (auth.setup === 'needs-first-sync' && auth.syncAfter-- <= 1) auth.setup = 'ready';
+    return [200, setupJson()];
+  }
+  if (p === '/v1/app/setup/start' && m === 'POST') {
+    if (auth.setup !== 'needs-login') return [409, { code: 'ALREADY_SIGNED_IN' }];
+    auth.requestID = `req-${++auth.ids}`;
+    return [200, { setupRequestID: auth.requestID, signInMethods: ['email'] }];
+  }
+  if (p === '/v1/app/setup/email' && m === 'POST') return body.setupRequestID === auth.requestID ? [204] : [400, { code: 'VALIDATION_ERROR' }];
+  if (p === '/v1/app/setup/response' && m === 'POST') {
+    if (body.setupRequestID !== auth.requestID || body.response !== '123456') return [400, { code: 'INVALID_CODE', message: 'Invalid code' }];
+    auth.tokens.add('offline-token-2');
+    auth.setup = 'needs-verification';
+    auth.deviceID = 'OFFLINEDEV2';
+    return [200, { matrix: { userID: SELF, deviceID: auth.deviceID, homeserver: 'https://matrix.beeper.local', accessToken: 'offline-token-2' }, session: { state: 'initializing' } }];
+  }
+  if (!p.startsWith('/v1/app/setup/')) return null;
+  if (!authed(req)) return [401, { code: 'UNAUTHORIZED' }];
+  if (p === '/v1/app/setup/verifications' && m === 'GET') return [200, { items: [...auth.verifications.values()] }];
+  if (p === '/v1/app/setup/verifications' && m === 'POST') {
+    const v = { id: `ver-${++auth.ids}`, purpose: body.purpose === 'login' ? 'login' : 'device', direction: 'outgoing', state: 'requested', methods: ['sas'], availableActions: ['cancel'] };
+    auth.verifications.set(v.id, v);
+    return [200, { verification: v, session: setupJson() }];
+  }
+  const vm = /^\/v1\/app\/setup\/verifications\/([^/]+)(?:\/(accept|cancel|sas\/start|sas\/confirm))?$/.exec(p);
+  const v = vm && auth.verifications.get(decodeURIComponent(vm[1]));
+  if (!v) return [404, { code: 'NOT_FOUND' }];
+  if (m === 'GET' && !vm[2]) return [200, { verification: v, session: setupJson() }];
+  const action = vm[2]?.replace('/', '.');
+  if (m !== 'POST' || !action || !v.availableActions.includes(action)) return [409, { code: 'INVALID_STATE' }];
+  if (action === 'sas.confirm') {
+    Object.assign(v, { state: 'done', availableActions: [] });
+    auth.setup = 'needs-first-sync';
+    auth.syncAfter = 2;
+  } else Object.assign(v, { state: 'cancelled', availableActions: [], error: { code: 'm.user', reason: 'Cancelled' } });
+  return [200, { verification: v, session: setupJson() }];
+}
 function emit(ev) {
   const text = JSON.stringify(ev);
   for (const s of sockets) if (s.all || s.chats.has(ev.chatID)) s.ws.send(text);
@@ -455,9 +560,42 @@ async function route(req, url, body) {
   const method = req.method;
   let m;
   if (p === '/v1/info') return [200, { app: { name: 'beeper-server (offline fake)', version: '0.0.0' } }];
-  if (p === '/v1/accounts' && method === 'GET') return [200, ACCOUNTS];
+  if (p === '/v1/accounts' && method === 'GET') return [200, listed];
+  if (p === '/v1/bridges' && method === 'GET') return [200, { items: BRIDGE_LIST() }];
+  if ((m = /^\/v1\/bridges\/([^/]+)\/(logins|login-flows|login-sessions)(?:\/([^/]+))?(?:\/steps\/([^/]+))?$/.exec(p))) {
+    const b = BRIDGE_LIST().find((x) => x.id === decodeURIComponent(m[1]));
+    if (!b) return [404, { code: 'NOT_FOUND', message: 'Unknown bridge' }];
+    if (m[2] === 'logins') return [200, { items: [] }];
+    if (m[2] === 'login-flows') return (bridgeState.flowsAsked++, [200, { items: [{ id: 'qr' }] }]);
+    if (!m[3] && method === 'POST') {
+      const n = ++bridgeState.n;
+      const ls = { loginSessionID: `ls-${n}`, bridgeID: b.id, status: 'waiting_for_display', currentStep: { type: 'display_and_wait', stepID: 'fi.mau.qr', instructions: 'Scan the QR code', display: { type: 'qr', data: `sgnl://linkdevice?uuid=offline-${n}&pub_key=offline-key` } } };
+      bridgeState.sessions.set(ls.loginSessionID, ls);
+      return [200, ls];
+    }
+    const ls = bridgeState.sessions.get(decodeURIComponent(m[3] ?? ''));
+    if (!ls) return [404, { code: 'NOT_FOUND', message: 'No such login session' }];
+    if (!m[4] && method === 'GET') return [200, ls];
+    if (!m[4] && method === 'DELETE') return ((ls.status = 'cancelled'), [200, { bridgeID: b.id, loginSessionID: ls.loginSessionID, status: 'cancelled' }]);
+    if (m[4] && method === 'POST') {
+      // The long wait: until the phone scans (POST /__beeper/phone-scans) or the session is cancelled.
+      return new Promise((ok) =>
+        bridgeState.held.push((restart) => {
+          if (ls.status === 'cancelled') return ok([200, ls]);
+          const account = { ...SIGNAL, accountID: `local-signal_ba_TkVX${bridgeState.n}` };
+          listed = [...listed.filter((a) => a.bridge?.id !== b.id), account];
+          Object.assign(ls, { status: 'complete', currentStep: { type: 'complete', account }, account });
+          if (!restart) return ok([200, ls]);
+          bridgeState.sessions.clear();
+          bridgeState.restartingUntil = Date.now() + 1500;
+          ok([DROP]);
+        }),
+      );
+    }
+    return [404, { code: 'NOT_FOUND' }];
+  }
   if ((m = /^\/v1\/accounts\/([^/]+)$/.exec(p))) {
-    const a = ACCOUNTS.find((x) => x.accountID === decodeURIComponent(m[1]));
+    const a = listed.find((x) => x.accountID === decodeURIComponent(m[1]));
     return a ? [200, a] : [404, { message: 'not found' }];
   }
   if ((m = /^\/v1\/accounts\/([^/]+)\/contacts(\/list)?$/.exec(p))) {
@@ -606,9 +744,20 @@ function serve(req, res, url) {
 }
 
 let resetAll = async () => {};
+// The session lost (POST /__down): 401 everywhere, no WebSocket.
+let down = false;
 
 export function reset() {
+  down = false;
+  listed = startListed();
+  for (const f of bridgeState.held.splice(0)) f();
+  bridgeState.sessions.clear();
+  bridgeState.flowsAsked = 0;
+  bridgeState.restartingUntil = 0;
   resetCalls();
+  // Signed in again; a token the app got by signing in here before keeps working.
+  auth = freshAuth();
+  for (const t of TOKENS) auth.tokens.add(t);
   for (const id of media.keys()) if (!BASE_MEDIA.has(id)) media.delete(id);
   roomGen++;
   state = build();
@@ -630,6 +779,11 @@ export async function start({ index, reset: resetEvery }) {
       append(state.chats.get(TEST_CHAT), { senderID: P.robin.id, senderName: P.robin.fullName, isSender: false, text: body.toString('utf8') || 'incoming' });
       return res.writeHead(200).end('ok');
     }
+    if (url.pathname === '/__down') {
+      down = body.toString('utf8') !== '0';
+      if (down) for (const x of sockets) x.ws.terminate();
+      return res.writeHead(200).end('ok');
+    }
     if (url.pathname === '/__calls') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(calls));
     // An incoming message from Bao in the WhatsApp group (quiet.e2e.js): a chat of the inbox, on a network.
     if (url.pathname === '/__inject/group') {
@@ -643,19 +797,61 @@ export async function start({ index, reset: resetEvery }) {
       react(msg, String(b.key ?? ''), !!b.remove);
       return res.writeHead(200).end('ok');
     }
+    // beeper-server loses its session: no token works, its sockets close, it waits for a sign-in.
+    if (url.pathname === '/__beeper/signout') {
+      auth.tokens.clear();
+      auth.setup = 'needs-login';
+      auth.verifications.clear();
+      for (const s of sockets) s.ws.close();
+      return res.writeHead(200).end('ok');
+    }
+    // Bridges (R_BRIDGES): the Signal account lost; the phone scans the QR code shown; how often login-flows was asked.
+    if (url.pathname === '/__beeper/lose-signal') {
+      listed = listed.filter((a) => a.bridge?.id !== 'local-signal');
+      return res.writeHead(200).end('ok');
+    }
+    if (url.pathname === '/__beeper/phone-scans') {
+      const n = bridgeState.held.length;
+      for (const f of bridgeState.held.splice(0)) f();
+      return res.writeHead(200).end(String(n));
+    }
+    if (url.pathname === '/__beeper/phone-scans-restart') {
+      const n = bridgeState.held.length;
+      for (const f of bridgeState.held.splice(0)) f(true);
+      return res.writeHead(200).end(String(n));
+    }
+    if (url.pathname === '/__beeper/flows-asked') return res.writeHead(200).end(String(bridgeState.flowsAsked));
+    // The other device accepts the verification asked: the emojis are ready.
+    if (url.pathname === '/__beeper/phone-accepts') {
+      for (const v of auth.verifications.values()) {
+        if (v.direction === 'outgoing' && v.state === 'requested') Object.assign(v, { state: 'sas_ready', sas: { emojis: '🐶🐱🦁🐎🦄🐷🐘', decimals: '1234 5678 9012' }, availableActions: ['sas.confirm', 'cancel'] });
+      }
+      return res.writeHead(200).end('ok');
+    }
+    const setupAnswer = setupRoute(req, url.pathname, json(body));
+    if (setupAnswer) {
+      res.writeHead(setupAnswer[0], setupAnswer[1] === undefined ? {} : { 'content-type': 'application/json' });
+      return res.end(setupAnswer[1] === undefined ? undefined : JSON.stringify(setupAnswer[1]));
+    }
     // A package's fake hook (harness.mjs).
     const hooked = url.pathname.startsWith('/__') && hookFor(url.pathname.slice(3));
     if (hooked) return void (await hooked(body.toString('utf8')), res.writeHead(200).end('ok'));
-    if (req.headers.authorization !== 'Bearer offline-token') return res.writeHead(401, { 'content-type': 'application/json' }).end('{"message":"unauthorized"}');
+    if (down || !authed(req)) return res.writeHead(401, { 'content-type': 'application/json' }).end('{"message":"unauthorized"}');
+    // Restarting: the connection dropped, nothing answered.
+    if (Date.now() < bridgeState.restartingUntil) return void req.socket.destroy();
     if (url.pathname === '/v1/assets/serve') return serve(req, res, url);
     const [status, out] = await route(req, url, body);
+    if (status === DROP) return void req.socket.destroy();
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(out));
   });
   // Its WebSocket: 'ready' on connect, then the events of the chats each socket subscribed to.
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    if ((req.url ?? '').split('?')[0] !== '/v1/ws' || req.headers.authorization !== 'Bearer offline-token') return socket.destroy();
+    if ((req.url ?? '').split('?')[0] !== '/v1/ws') return socket.destroy();
+    // A refused token (or the session lost: /__down): an HTTP 401, as beeper-server answers (the app then checks its
+    // setup state).
+    if (down || !authed(req)) return void socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     wss.handleUpgrade(req, socket, head, (ws) => {
       const s = { ws, all: false, chats: new Set() };
       sockets.add(s);

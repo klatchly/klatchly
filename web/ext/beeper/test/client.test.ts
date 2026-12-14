@@ -59,7 +59,7 @@ test('image reactions, the low-priority inbox, cached delivery ticks, Markdown i
   assert.equal(beeperTraits.lowPriority, true);
   // Only while the server has Beeper on (registry.ts useLowPriorityShown): turned off, the tab and its query go.
   assert.ok(lowPriorityShown(new Set(['beeper', 'zalo'])));
-  assert.ok(!lowPriorityShown(new Set(['zalo'])));
+  assert.ok(!lowPriorityShown(new Set(['other'])));
   assert.ok(!lowPriorityShown(new Set()));
   const cached = { id: 'm1', chatID: '!room:beeper.local', delivered: { a: 'x' } } as unknown as Message;
   assert.deepEqual(keepDelivered(cached, { ...cached, delivered: undefined }).delivered, { a: 'x' });

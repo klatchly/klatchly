@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatReader, project } from '../server/chatread.js';
+import { chatReader, project, READ_MEDIA_MAX } from '../server/chatread.js';
 import { fakeSource, withFake } from './fakesource.js';
 
 // On-demand chat reads for augmentations (ModuleContext.chats): the declared fields only, each call logged with
@@ -13,9 +13,37 @@ src.messages.set('!c:x', [msg, { ...msg, id: 'm0', text: null, isDeleted: true }
 withFake(src);
 
 test('project: the fields of ReadMessage, type-checked; nothing else', () => {
-  assert.deepEqual(project(msg), { text: 'hello', isSender: false, senderName: 'Sam', timestamp: '2026-11-01T00:00:00Z', type: 'TEXT' });
+  assert.deepEqual(project(msg), { id: 'm1', text: 'hello', isSender: false, senderName: 'Sam', timestamp: '2026-11-01T00:00:00Z', type: 'TEXT', media: [{ index: 0, type: 'file' }] });
   assert.deepEqual(project({ text: 42, isSender: 'yes', senderName: { x: 1 }, isHidden: true }), { isHidden: true });
   assert.deepEqual(project(null), {});
+});
+
+test('project: attachments described by kind and declared metadata, never their URL or ids; at most READ_MEDIA_MAX', () => {
+  const m = {
+    id: 'm2',
+    attachments: [
+      { id: 'a1', type: 'img', srcURL: 'mxc://x/1', mimeType: 'image/JPEG; q=1', fileName: 'IMG_1.jpg', fileSize: 1234, size: { width: 800, height: 600 } },
+      { type: 'img', isSticker: true, srcURL: 'mxc://x/2' },
+      { type: 'video', isGif: true, mimeType: 'video/mp4', duration: 3.5 },
+      { type: 'audio', isVoiceNote: true, mimeType: 'audio/ogg', duration: 'long' },
+      { type: 'unknown', fileName: 'report\u0000.pdf', mimeType: 'application/pdf', fileSize: -1 },
+      { mimeType: 'image/png' },
+      null,
+    ],
+  };
+  const r = project(m);
+  assert.deepEqual(r.media, [
+    { index: 0, type: 'image', mimeType: 'image/jpeg', fileName: 'IMG_1.jpg', size: 1234, width: 800, height: 600 },
+    { index: 1, type: 'sticker' },
+    { index: 2, type: 'video', mimeType: 'video/mp4', duration: 3.5, isGif: true },
+    { index: 3, type: 'audio', mimeType: 'audio/ogg', isVoiceNote: true },
+    { index: 4, type: 'file', mimeType: 'application/pdf', fileName: 'report.pdf' },
+    { index: 5, type: 'image', mimeType: 'image/png' },
+    { index: 6, type: 'file' },
+  ]);
+  assert.ok(!JSON.stringify(r).includes('mxc://') && !JSON.stringify(r).includes('a1'), 'no URL, no attachment id');
+  assert.equal(project({ attachments: [] }).media, undefined);
+  assert.equal(project({ attachments: Array.from({ length: 30 }, () => ({ type: 'img' })) }).media!.length, READ_MEDIA_MAX);
 });
 
 test('a package reader: projected results, one log line per call with the package id and no content', async () => {
@@ -26,7 +54,7 @@ test('a package reader: projected results, one log line per call with the packag
     const r = chatReader('demo');
     assert.deepEqual(await r.readMessage('!c:x', 'm1'), project(msg));
     const recent = await r.recentMessages('!c:x');
-    assert.deepEqual(recent.map((m) => Object.keys(m).sort().join(',')), ['isSender,senderName,text,timestamp,type', 'isDeleted,isSender,senderName,text,timestamp,type']);
+    assert.deepEqual(recent.map((m) => Object.keys(m).sort().join(',')), ['id,isSender,media,senderName,text,timestamp,type', 'id,isDeleted,isSender,media,senderName,text,timestamp,type']);
   } finally {
     process.stdout.write = write;
   }

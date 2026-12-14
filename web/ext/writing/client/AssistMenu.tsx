@@ -116,7 +116,7 @@ export function WritingTools({ api, onKey }: ComposerToolsProps) {
   return <QuickButton quick={quick} disabled={api.busy || !api.text} onRun={(m, l) => runOn(api, m, l)} />;
 }
 
-/** This chat's writing-help settings: default translation language, how the user addresses the person. */
+/** This chat's writing-help settings: default translation language, the user's note about the person (how they address each other). */
 function AssistSettings({ chatID, prefs, onDone }: { chatID: string; prefs: AssistPrefs; onDone: () => void }) {
   const t = useT();
   const ui = useLang();
@@ -163,6 +163,7 @@ function AssistSettings({ chatID, prefs, onDone }: { chatID: string; prefs: Assi
         value={address}
         placeholder={w.addressHint}
         data-testid="assist-address"
+        aria-describedby="assist-address-help"
         onChange={(e) => setAddress(e.target.value)}
         onKeyDown={(e) => {
           // Enter must not send the message underneath; Ctrl+Enter saves.
@@ -173,6 +174,9 @@ function AssistSettings({ chatID, prefs, onDone }: { chatID: string; prefs: Assi
           }
         }}
       />
+      <p id="assist-address-help" className="assist-field-help">
+        {w.addressHelp}
+      </p>
       <label htmlFor="assist-quick">{w.quick}</label>
       <select id="assist-quick" value={quick} data-testid="assist-quick" onChange={(e) => setQuick(e.target.value as AssistQuick)}>
         <option value="none">{w.quickNone}</option>

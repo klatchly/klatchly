@@ -93,3 +93,21 @@ test('a chat list whose top is the whole list now: nothing else kept', () => {
   assert.deepEqual(out.pages.flatMap((p) => p.items.map((x) => x.id)), ['a']);
   assert.equal(out.pages.length, 1);
 });
+
+test('keepUnavailable: the cached chats of the sources that could not answer stay, stale, in their place', async () => {
+  const { keepUnavailable } = await import('../client/src/newest.js');
+  const t = (n: number) => new Date(Date.UTC(2026, 10, 27, 10, n)).toISOString();
+  const c = (id: string, n: number, isPinned = false) => ({ id, lastActivity: t(n), isPinned });
+  const sourceOf = (id: string) => (id.startsWith('b') ? 'beeper' : 'zalo');
+  const cached = [c('bpin', 0, true), c('b9', 9), c('z8', 8), c('b5', 5), c('z1', 1), c('b0', 0)];
+  const page = { items: [c('z8', 8), c('z3', 3), c('z1', 1)], hasMore: false, oldestCursor: null, unavailable: ['beeper'] };
+  const out = keepUnavailable(cached, page, sourceOf);
+  assert.deepEqual(out.items.map((x) => x.id), ['bpin', 'b9', 'z8', 'b5', 'z3', 'z1', 'b0']);
+  assert.deepEqual(out.items.filter((x) => (x as { stale?: boolean }).stale).map((x) => x.id), ['bpin', 'b9', 'b5', 'b0']);
+  // Within the page's span only, when more follow: older ones stay in the cached pages beyond.
+  const span = keepUnavailable(cached, { ...page, hasMore: true, oldestCursor: 'x' }, sourceOf, true);
+  assert.deepEqual(span.items.map((x) => x.id), ['bpin', 'b9', 'z8', 'b5', 'z3', 'z1']);
+  // Every source answered: the page as it is.
+  const whole = { ...page, unavailable: undefined };
+  assert.equal(keepUnavailable(cached, whole, sourceOf), whole);
+});

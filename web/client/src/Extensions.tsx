@@ -289,6 +289,11 @@ function Package(props:{ p: PackageDetails; api: string; s: Strings; lang: strin
           {s.bearer}
         </p>
       )}
+      {p.publicApi && (
+        <p className="ext-scope" data-testid={`ext-public-${p.id}`}>
+          {s.publicApi}
+        </p>
+      )}
       <Capabilities p={p} s={s} />
       <p className="ext-state" data-testid={`ext-state-${p.id}`}>
         {on ? s.on : p.state === 'disabled' ? s.disabled : s.off(causeText(p.cause, s, nameOf))}

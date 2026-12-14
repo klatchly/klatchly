@@ -51,6 +51,9 @@ function trim(s: Set<string>): void {
 /** Whether beeper-server has listed this account, or a chat on it (the connector's ownsAccount). */
 export const knownAccount = (accountID: string): boolean => store().has(accountID);
 
+/** Every account id beeper-server has listed, oldest first (login.ts: the local bridges that lost theirs). */
+export const knownAccountIDs = (): string[] => [...store()];
+
 /** Whether the accounts are not known yet (the connector's accountsPending): no file, no whole listing so far. */
 export function accountsPending(): boolean {
   store();

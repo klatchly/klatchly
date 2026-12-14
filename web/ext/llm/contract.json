@@ -1,5 +1,5 @@
 {
- "version": "1.2.0",
+ "version": "1.2.1",
  "entries": {
   "ext/llm/api.ts#ChatMessages": "type ChatMessages={role:'system'|'user'|'assistant';content:string}[]",
   "ext/llm/api.ts#CompleteOptions": "interface CompleteOptions",

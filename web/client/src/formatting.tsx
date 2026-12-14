@@ -369,37 +369,41 @@ export function FormatHelp({ fmt, network }: { fmt: Formatter; network?: Compose
  * The preview drawn behind the field (desktop): the same text, its marks dimmed and the formatting shown without
  * changing any width, so the field's own (transparent) text keeps the caret and the selection in place.
  */
-export function MarkdownPreview({ field, text, formatting }: { field: RefObject<HTMLTextAreaElement | null>; text: string; formatting: Formatting }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const sync = useCallback(() => {
-    const el = field.current;
-    const p = ref.current;
-    if (!el || !p) return;
-    p.style.overflowY = el.style.overflowY || 'hidden';
-    p.style.height = `${el.offsetHeight}px`;
-    p.scrollTop = el.scrollTop;
-  }, [field]);
-  useLayoutEffect(() => {
+export function MarkdownPreview({ field, layer, text, formatting }: { field: RefObject<HTMLTextAreaElement | null>; layer: RefObject<HTMLDivElement | null>; text: string; formatting: Formatting }) {
+  // A passive effect: React 19 attaches the field's ref in the layout phase, in tree order, after this (earlier)
+  // sibling's layout effects, so a layout effect would find no field when both mount together.
+  useEffect(() => {
     const el = field.current;
     if (!el) return;
+    const sync = () => syncPreview(el, layer.current);
+    sync();
     el.addEventListener('scroll', sync);
+    // Its scrollbar coming or going changes the field's content width (the height is the CSS's).
     const ro = 'ResizeObserver' in window ? new ResizeObserver(sync) : null;
     ro?.observe(el);
     return () => {
       el.removeEventListener('scroll', sync);
       ro?.disconnect();
     };
-  }, [field, sync]);
-  // After each change of the text (the field's autosize may change its scrolling without changing its size). An
-  // effect, so it runs after the composer's own autosize effect.
-  useEffect(sync, [sync, text]);
+  }, [field, layer]);
   return (
-    <div ref={ref} className="md-preview" aria-hidden="true">
+    <div ref={layer} className="md-preview" aria-hidden="true">
       {previewSpans(text, formatting).map((s, i) => (s.cls ? <span key={i} className={s.cls}>{s.text}</span> : s.text))}
       {/* A last empty line still takes its height (as in the field). */}
       {text.endsWith('\n') && '​'}
     </div>
   );
+}
+
+/**
+ * Puts the preview in step with the field: its box is the field's (CSS: it fills .field-wrap, which the field
+ * sizes), so only the scrollbar and the scrolling are copied. The composer calls it right after each autosize (its
+ * own effect runs after the preview's, so the preview cannot do it on a change of the text).
+ */
+export function syncPreview(field: HTMLTextAreaElement | null, layer: HTMLDivElement | null): void {
+  if (!field || !layer) return;
+  layer.style.overflowY = field.style.overflowY || 'hidden';
+  layer.scrollTop = field.scrollTop;
 }
 
 /** Whether the preview is on for this field: no touch screen as the main pointer, and a network that displays some formatting. */

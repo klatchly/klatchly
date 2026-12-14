@@ -100,3 +100,42 @@ export const chatRank = (c: { isPinned?: boolean; lastActivity?: string }): numb
 export function mergeListHead<C extends { id: string; isPinned?: boolean; lastActivity?: string }, P extends NewestPage<C>, D extends NewestPages<C, P>>(data: D, page: P): D {
   return mergeHead<C, P, D>(data, page, chatRank);
 }
+
+/**
+ * A chat list's top page read while some sources could not answer (`page.unavailable`, the server's: relay.ts
+ * listPage): the cached chats of those sources stay (`sourceOf`: a chat's source id), each in its place by time
+ * (pinned ones on top), marked `stale` (2026-11-27: Beeper down, its chats left the list and the stored copy). A
+ * page that every source answered is returned as it is.
+ */
+export function keepUnavailable<C extends { id: string; isPinned?: boolean; lastActivity?: string }, P extends NewestPage<C> & { unavailable?: string[] }>(
+  cached: readonly C[],
+  page: P,
+  sourceOf: (id: string) => string | undefined,
+  /**
+   * Only those within the page's span (no older than its oldest item, when more follow): the cached pages beyond it
+   * stay where they are (mergeListHead). Otherwise every one (the pages after it are read again without them).
+   */
+  within = false,
+): P {
+  const down = new Set(page.unavailable ?? []);
+  if (!down.size) return page;
+  const fresh = new Set(page.items.map((c) => c.id));
+  const ranks = page.items.map(chatRank).filter((r) => Number.isFinite(r));
+  const oldest = within && page.hasMore ? (ranks.length ? Math.min(...ranks) : Infinity) : -Infinity;
+  const seen = new Set<string>();
+  const kept = cached.filter((c) => {
+    if (fresh.has(c.id) || seen.has(c.id)) return false;
+    seen.add(c.id);
+    const src = sourceOf(c.id);
+    return !!src && down.has(src) && chatRank(c) >= oldest;
+  });
+  if (!kept.length) return page;
+  const items = [...page.items];
+  for (const c of kept) {
+    const r = chatRank(c);
+    let at = 0;
+    while (at < items.length && chatRank(items[at]!) >= r) at++;
+    items.splice(at, 0, { ...c, stale: true });
+  }
+  return { ...page, items };
+}

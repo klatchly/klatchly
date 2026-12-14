@@ -4,6 +4,7 @@ import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { useLocation } from 'wouter';
 import { backToList, replaceKeepState } from './nav';
 import { ConnBar } from './ConnBar';
+import { ChatSourceNotice } from './SourcesNotice';
 import { MessagesSkeleton } from './Skeleton';
 import { useToast } from './conn';
 import { api, attachmentUrl, mediaUrl, upload, type MediaTab, type SendBody } from './endpoints';
@@ -223,7 +224,8 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
     queryFn: () => api.chat(chatID),
     placeholderData: () => findChat(qc, chatID),
   });
-  const chat: Chat | undefined = chatQ.data;
+  // Its source unavailable (ChatSourceNotice): the cached copy from the lists, not nothing.
+  const chat: Chat | undefined = chatQ.data ?? (chatQ.isError ? findChat(qc, chatID) : undefined);
 
   // Rows only read the chat's type, capabilities and read-only flag: keep the same object while those
   // are unchanged (a new preview or unread count must not re-render every message).
@@ -1333,6 +1335,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         </div>
       </header>
       <ConnBar />
+      <ChatSourceNotice chatID={chatID} />
 
       <div
         className="messages"
@@ -1346,7 +1349,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
       >
         {msgQ.isPending || (needMore && rows.length === 0) || needUnread ? (
           <MessagesSkeleton />
-        ) : msgQ.isError ? (
+        ) : msgQ.isError && !msgQ.data ? (
           <div className="list-status">
             <button type="button" className="text-btn" data-testid="retry" onClick={() => msgQ.refetch()}>
               {t.common.retry}

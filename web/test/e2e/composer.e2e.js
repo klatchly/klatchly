@@ -163,12 +163,12 @@ async function phoneRun(s, width, scheme) {
       await page.waitForSelector('.composer [data-testid=assist-btn]');
       await input.fill('');
       const empty = (await rowOrder(page)).join(' ');
-      check(empty === 'attach format-toggle composer-input assist-btn assist-quick-btn mic', `desktop-${scheme} empty row: ${empty}`);
+      check(empty === 'attach format-toggle emoji-toggle composer-input assist-btn assist-quick-btn mic', `desktop-${scheme} empty row: ${empty}`);
       check(await page.isDisabled('[data-testid=assist-quick-btn]'), `desktop-${scheme} quick greyed out while empty`);
       await shot(page, `composer-desktop-${scheme}-empty`);
       await input.fill(DRAFT);
       const typing = (await rowOrder(page)).join(' ');
-      check(typing === 'attach format-toggle composer-input assist-btn assist-quick-btn send', `desktop-${scheme} typing row: ${typing}`);
+      check(typing === 'attach format-toggle emoji-toggle composer-input assist-btn assist-quick-btn send', `desktop-${scheme} typing row: ${typing}`);
       await shot(page, `composer-desktop-${scheme}-typing`);
       await input.fill('');
     }

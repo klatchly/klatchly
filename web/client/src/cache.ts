@@ -4,7 +4,8 @@ import { api, type MediaPage, type MediaTab } from './endpoints';
 import type { Chat, Message, Page } from './types';
 import { chatPlace, findIn, patchIn, placeChat } from './chatplace';
 import { keepDelivered } from './receipts';
-import { lowPriorityShown } from './connectors';
+import { chatConnector, lowPriorityShown } from './connectors';
+import { keepUnavailable } from './newest';
 import * as refresh from './refresh';
 import { CHATS_KEY, LOWPRI_KEY, messagesKey, type RefreshApi } from './refresh';
 
@@ -42,11 +43,24 @@ export const messagesQuery = (chatID: string) =>
     getNextPageParam: (last: Page<Message>) => (last.hasMore ? (last.oldestCursor ?? undefined) : undefined),
   });
 
+/** A chat's source: the connector that tells it as its own. */
+export const sourceOf = (chatID: string): string | undefined => chatConnector(chatID)?.id;
+
+/**
+ * A list's first page read while some sources could not answer: their chats already cached stay, marked stale
+ * (newest.ts keepUnavailable), rather than leaving the list and the stored copy for the time of the outage.
+ */
+function keepDown(qc: QueryClient, key: readonly unknown[], cursor: string | undefined, page: Page<Chat>): Page<Chat> {
+  if (cursor || !page.unavailable?.length) return page;
+  const old = qc.getQueryData<Pages<Chat>>(key);
+  return keepUnavailable(old?.pages.flatMap((p) => p.items) ?? [], page, sourceOf);
+}
+
 /** The chat list (every chat, with its last message): the inbox view's source. `accounts`: the network filter's. */
 export const chatsQuery = (accounts: readonly string[] = []) =>
   infiniteQueryOptions({
     queryKey: keys.chatsFor(accounts),
-    queryFn: ({ pageParam }) => api.chats(pageParam, accounts.length ? accounts : undefined),
+    queryFn: async ({ pageParam, client, queryKey }) => keepDown(client, queryKey, pageParam, await api.chats(pageParam, accounts.length ? accounts : undefined)),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: Page<Chat>) => (last.hasMore ? (last.oldestCursor ?? undefined) : undefined),
   });
@@ -70,7 +84,7 @@ export const lowPriorityQuery = (shown: boolean = lowPriorityShown(), accounts: 
   infiniteQueryOptions({
     queryKey: keys.lowPriorityFor(accounts),
     enabled: shown,
-    queryFn: ({ pageParam }) => api.lowPriorityChats(pageParam, accounts.length ? accounts : undefined),
+    queryFn: async ({ pageParam, client, queryKey }) => keepDown(client, queryKey, pageParam, await api.lowPriorityChats(pageParam, accounts.length ? accounts : undefined)),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: Page<Chat>) => (last.hasMore ? (last.oldestCursor ?? undefined) : undefined),
   });
@@ -123,6 +137,7 @@ const refreshApi: RefreshApi = {
     return key[0] === LOWPRI_KEY[0] ? api.lowPriorityChats(cursor, filter) : api.chats(cursor, filter);
   },
   newestMessages: (chatID) => api.messages(chatID),
+  sourceOf,
   keep: keepDelivered as unknown as RefreshApi['keep'],
 };
 

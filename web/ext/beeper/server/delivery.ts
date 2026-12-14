@@ -2,7 +2,12 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dataPath, log } from '#core/sdk.js';
 import { api } from './upstream.js';
 
-// "Delivered" (grey double tick) for Beeper networks, inferred from the live upstream stream.
+// "Delivered" (grey double tick) for Beeper networks.
+//
+// Since beeper-server 4.3.36x (seen 2026-12-14) a sent message keeps its `sendStatus`, with `deliveredToUsers`: the
+// participants whose device got it, in every chat (groups too), on a GET as on the socket. That list is read first
+// (statusDelivered); the inference below stays for an upstream that does not give it (it no longer fires on
+// WhatsApp: the delivery now changes `sendStatus`, so no upsert repeats the confirmed one).
 //
 // The Desktop API carries no delivery receipts: messages only have `sendStatus` while sending, and a GET never
 // returns it. What it does show, on WhatsApp and Signal, is one more message.upserted for our message about when the
@@ -102,6 +107,20 @@ function scheduleSave(): void {
   saveTimer.unref();
 }
 
+const ID_MAX = 255;
+const LIST_MAX = 512;
+
+/** `sendStatus.deliveredToUsers` as delivered ticks (participant → when): the send status's time, else none given. */
+export function statusDelivered(m: Msg): Delivered | undefined {
+  const st = m.sendStatus && typeof m.sendStatus === 'object' ? (m.sendStatus as { deliveredToUsers?: unknown; timestamp?: unknown }) : undefined;
+  const list = st && Array.isArray(st.deliveredToUsers) ? st.deliveredToUsers.slice(0, LIST_MAX) : [];
+  if (!list.length) return undefined;
+  const at = typeof st!.timestamp === 'string' && Number.isFinite(Date.parse(st!.timestamp)) ? st!.timestamp : typeof m.timestamp === 'string' ? m.timestamp : new Date().toISOString();
+  const out: Delivered = {};
+  for (const u of list) if (typeof u === 'string' && u && u.length <= ID_MAX && u !== m.senderID) out[u] = at;
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function deliveredFor(chatID: string, messageID: string): Delivered | undefined {
   return store().get(key(chatID, messageID))?.to;
 }
@@ -128,13 +147,14 @@ export function enrichMessage<T>(m: T): T {
   const o = m as Msg;
   if (o.isSender !== true || typeof o.id !== 'string' || typeof o.chatID !== 'string') return m;
   const d = deliveredFor(o.chatID, o.id);
-  if (!d) return m;
+  const fromStatus = statusDelivered(o);
+  if (!d && !fromStatus) return m;
   const own = o.delivered && typeof o.delivered === 'object' ? (o.delivered as Delivered) : {};
-  return { ...o, delivered: { ...d, ...own } } as T;
+  return { ...o, delivered: { ...fromStatus, ...d, ...own } } as T;
 }
 
 export function enrichPage<T extends { items?: unknown }>(page: T): T {
-  if (!page || !Array.isArray(page.items) || !store().size) return page;
+  if (!page || !Array.isArray(page.items)) return page;
   return { ...page, items: page.items.map(enrichMessage) };
 }
 
@@ -143,7 +163,7 @@ export function enrichPage<T extends { items?: unknown }>(page: T): T {
  * Returns the frame unchanged (same string) when there is nothing to add.
  */
 export function enrichFrame(text: string): string {
-  if (!store().size || !text.includes('"message.upserted"')) return text;
+  if (!text.includes('"message.upserted"') || (!store().size && !text.includes('"deliveredToUsers"'))) return text;
   let ev: { type?: unknown; entries?: unknown };
   try {
     ev = JSON.parse(text) as typeof ev;
@@ -262,11 +282,20 @@ export function trackDelivery(list: readonly unknown[], now = Date.now()): Promi
     const k = key(chatID, id);
     const at = new Date(now).toISOString();
 
+
     // Read implies delivered: a `seen` entry other than ours (the sender).
     const seen = m.seen && typeof m.seen === 'object' ? (m.seen as Record<string, unknown>) : {};
     for (const [p, t] of Object.entries(seen)) {
       if (p === m.senderID || deliveredFor(chatID, id)?.[p]) continue;
       jobs.push(mark(chatID, id, 'seen', typeof t === 'string' ? t : at, p));
+    }
+
+    // Upstream says who got it (sendStatus.deliveredToUsers): kept, so that it outlives the send status.
+    const given = statusDelivered(m);
+    if (given) {
+      for (const [p, t] of Object.entries(given)) if (markDelivered(chatID, id, p, t, now)) log('delivery', 'from status', { msg: suffix(id) });
+      tracks.delete(k);
+      continue;
     }
 
     const sig = signature(m);

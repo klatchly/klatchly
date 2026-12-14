@@ -1,0 +1,12 @@
+/* The banner over the chat list (launch.tsx BeeperBanner): beeper-server needs the user. On the launch path. */
+.beeper-banner {
+  display: flex; align-items: center; gap: 10px; margin: 6px 10px 2px; padding: 8px 10px 8px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--pane-2); color: var(--text); font-size: 13.5px; line-height: 1.35;
+}
+.beeper-banner.urgent { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--pane)); }
+.beeper-banner-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.beeper-banner-fix {
+  flex-shrink: 0; min-height: 32px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 8px;
+  background: var(--accent); color: var(--pane); font-weight: 600; text-decoration: none;
+}
+.beeper-banner.urgent .beeper-banner-fix { background: var(--danger); }

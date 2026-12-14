@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import { setLlm } from '../server/ai.js';
-import { cleanOutput, contextBefore, forgetTranslation, NO_TEXT, prompt, rememberTranslation, translate, translateRoutes, translationsFor, translationsRoutes } from '../server/translate.js';
+import { cleanOutput, contextBefore, forgetTranslation, imagePrompt, NO_TEXT, prompt, rememberTranslation, translate, translateRoutes, translationsFor, translationsRoutes } from '../server/translate.js';
 import { setChats } from '../server/chats.js';
+import { setPrefs } from '../server/assist.js';
 import { fakeChats, fakeLlm } from './fake.js';
 
 test('prompt: fixed instructions, message only in the user turn between tags', () => {
@@ -174,4 +175,38 @@ test('context: the messages just before the message, who wrote it, in the user t
   assert.match(llm.calls.at(-1)!.messages[1]!.content as string, /^<message>/);
   setLlm(undefined);
   setChats(undefined);
+});
+
+test("the chat's note about the person reaches the translation of their messages and pictures", async () => {
+  const note = 'Sou is my wife; I am anh, she is em.';
+  // In the instructions (the user's own words), never in the user turn with the message.
+  const p = prompt('Em về rồi nha', 'fr', { lines: [], from: 'Sou', about: note });
+  assert.match(p[0]!.content, /user's own note about this chat and the person/);
+  assert.ok(p[0]!.content.includes(note));
+  assert.equal(p[1]!.content, '<message>\nEm về rồi nha\n</message>');
+  assert.ok(!prompt('x', 'fr', { lines: [], from: 'Sou' })[0]!.content.includes("user's own note"), 'no note: no rule');
+  assert.ok((imagePrompt('image/png', new Uint8Array([1]), '', 'fr', note)[0]!.content as string).includes(note));
+  assert.ok(!(imagePrompt('image/png', new Uint8Array([1]), '', 'fr')[0]!.content as string).includes("user's own note"));
+  assert.ok(!prompt('x', 'fr', { lines: [], from: 'Sou', about: 'line one\nline two' })[0]!.content.includes('\n'), 'one line in the rules');
+
+  // Another note is another translation (a translation made before the note was written is not served).
+  const llm = fakeLlm(async () => 'ok');
+  setLlm(llm.provider);
+  await translate('note words', 'fr', { lines: [], from: 'Sou' });
+  await translate('note words', 'fr', { lines: [], from: 'Sou', about: note });
+  assert.equal(llm.calls.length, 2);
+  assert.equal((await translate('note words', 'fr', { lines: [], from: 'Sou', about: note })).cached, true);
+
+  // The route reads it from the chat's writing settings.
+  const at = (m: number) => new Date(Date.UTC(2026, 11, 5, 10, m)).toISOString();
+  const target = { text: 'Em đang ở quán cà phê', senderName: 'Sou', timestamp: at(5) };
+  setPrefs('!sou:x', { address: note });
+  setChats(fakeChats({ t: target }, [target]).reader);
+  const app = new Hono().route('/api/translate', translateRoutes);
+  const r = await app.request('/api/translate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatID: '!sou:x', messageID: 't', target: 'fr' }) });
+  assert.equal(r.status, 200);
+  assert.ok((llm.calls.at(-1)!.messages[0]!.content as string).includes(note));
+  setPrefs('!sou:x', { address: '' });
+  setChats(undefined);
+  setLlm(undefined);
 });

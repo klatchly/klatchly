@@ -92,6 +92,8 @@ export interface Chat {
   lastActivity?: string;
   isReadOnly?: boolean;
   capabilities?: ChatCapabilities;
+  /** Client only: a cached copy kept while its source could not answer the list (newest.ts keepUnavailable). */
+  stale?: boolean;
 }
 
 export interface Page<T> {
@@ -99,6 +101,8 @@ export interface Page<T> {
   hasMore: boolean;
   oldestCursor: string | null;
   newestCursor: string | null;
+  /** A list merged over several sources: the ids of those that could not answer (their items are missing). */
+  unavailable?: string[];
 }
 
 export interface UploadResult {

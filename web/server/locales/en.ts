@@ -74,6 +74,9 @@ const messages = {
     noChats: 'No chats',
     noMessages: 'No messages',
     searchUnavailable: 'Search unavailable',
+    /** Sources (connectors' names) that could not answer the chat list: the others' chats are shown. */
+    sourcesUnavailable: (names: readonly string[]) =>
+      names.length === 1 ? `${names[0]} is unavailable for now: its chats will come back on their own.` : `${names.join(', ')} are unavailable for now: their chats will come back on their own.`,
     moreResults: 'More results',
     muted: 'muted',
     pinned: 'pinned',
@@ -239,6 +242,8 @@ const messages = {
     attach: 'Attach a file',
     camera: 'Camera',
     moreTools: 'Attach or take a photo',
+    emoji: 'Emoji',
+    insertEmoji: (e: string) => `Insert ${e}`,
     attachments: 'Attachments',
     cancelUpload: 'Cancel',
     remove: 'Remove',
@@ -262,6 +267,30 @@ const messages = {
     micUnavailable: 'No microphone available',
     voiceFailed: 'Voice message not sent',
     mentions: 'Mention someone',
+    // A photo over the network's limit (client/src/shrink.ts): offered on its chip, or done at once (Settings).
+    shrink: 'Reduce size',
+    shrinking: 'Reducing…',
+    shrunk: (size: string) => `Reduced to ${size}`,
+    shrunkAuto: (size: string) => `Reduced automatically to ${size}`,
+    shrunkNote: 'The original is too large for this network and cannot be sent as it is.',
+    shrinkNoFit: (max: string) => `Cannot fit under ${max} without losing too much quality`,
+    shrinkTooBig: 'Too large to process on this device (over 100 megapixels)',
+    shrinkDecode: (type: string) => `This picture cannot be read on this device (${type || 'unknown type'})`,
+    // A picture this browser cannot decode (TIFF, HEIC outside Safari), or a file it cannot read at all (a photo
+    // pasted from the Photos app as a link to its library): `paste`, the clipboard refused when asked again.
+    undecodable: (format: string, type: string, paste: boolean) =>
+      `${format} pictures can’t be read by this browser (${type}). In Photos: File › Export (JPEG)${paste ? ', or paste again and allow clipboard access' : ''}`,
+    unreadable: (type: string, paste: boolean) =>
+      `This browser could not open the file (${type || 'unknown type'}). In Photos: File › Export, then attach the export${paste ? ', or paste again and allow clipboard access' : ''}`,
+    shrinkFailed: 'Could not reduce it on this device',
+    tooLargeGif: (max: string) => `Too large for this network (max ${max}); an animated GIF cannot be reduced without losing its animation`,
+    shrinkTitle: 'Reduce this photo?',
+    shrinkExplain: (max: string) => `This photo is too large for this network (max ${max}). It can be recompressed into a smaller JPEG that fits; some quality may be lost.`,
+    shrinkLocal: 'It is done on this device: the original is not uploaded. Location and camera details (EXIF) are removed.',
+    shrinkOnce: 'Reduce',
+    shrinkAlways: 'Always reduce automatically',
+    shrinkDontAsk: 'Don’t ask again',
+    shrinkLater: 'You can change this in Settings → General.',
   },
   // The composer's formatting (client/src/formatting.tsx): the bar, the shortcuts and their help.
   format: {
@@ -513,6 +542,12 @@ const messages = {
     // Général's two groups: what this device keeps, and how the server signs its owner in.
     groupDevice: 'This device',
     groupSecurity: 'Security',
+    // Général → Sending (server/prefs.ts): what follows the owner on every device.
+    groupSending: 'Sending',
+    oversizedPhotos: 'Photos too large for a network',
+    oversizedHelp: 'A photo over the network’s limit can be recompressed on the device that sends it: some quality may be lost, location and camera details are removed. For all your devices.',
+    oversizedAsk: 'Offer to reduce',
+    oversizedAuto: 'Reduce automatically',
   },
   // Server-generated notification texts (stored language of the push subscription).
   push: {

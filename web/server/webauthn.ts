@@ -57,7 +57,7 @@ function consume(challenge: string, check: (p: Pending) => boolean): boolean {
 // browser with a known-device cookie (device.ts) has a bucket of its own, per cookie: strangers filling the shared
 // one cannot keep the owner out.
 export const loginLimiter = new RateLimiter(5 * 60 * 1000, 30, 600);
-const knownLimiter = new RateLimiter(5 * 60 * 1000, 30, 600);
+export const knownLimiter = new RateLimiter(5 * 60 * 1000, 30, 600);
 const newEnrollLimiter = () => new RateLimiter(10 * 60 * 1000, 10, 30);
 let enrollLimiter = newEnrollLimiter();
 /** Forgets the enrollment request counts (tests). */

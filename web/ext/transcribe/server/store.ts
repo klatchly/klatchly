@@ -1,5 +1,5 @@
-import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dataPath, log } from '#core/sdk.js';
+import { renameSync } from 'node:fs';
+import { dataPath, log, PrivateFileError, readPrivateJson, readSecretFile, writePrivateJson } from '#core/sdk.js';
 import { defaultModel, isKind, needsLanguage, RIVA_DEFAULT_MODEL, RIVA_HOSTED, SERVER_PROVIDER, validLanguage, validModel, type ProviderKind } from '../kinds.js';
 
 // The providers (Settings → Transcription), the default one, and the transcripts, in the data volume:
@@ -94,7 +94,7 @@ export function serverKey(): string | null {
   if (envKey === undefined) {
     const file = env().keyFile;
     try {
-      envKey = file ? readFileSync(file, 'utf8').trim() || null : null;
+      envKey = file ? readSecretFile(file) : null;
     } catch {
       envKey = null;
     }
@@ -132,34 +132,30 @@ const empty = (): Saved => ({ providers: [], server: {}, default: null });
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * A file of the store, parsed; undefined when it does not exist (first run). Anything else (unreadable, not JSON)
- * is set aside as <name>.bad-<time> and logged before starting empty: a later save never overwrites it silently.
+ * A file of the store, parsed; undefined when it does not exist (first run). Anything else (unreadable, not JSON,
+ * over `maxBytes`) is set aside as <name>.bad-<time> and logged before starting empty: a later save never overwrites
+ * it silently.
  */
-function readJson(name: string): unknown {
-  const file = dataPath(name);
+function readJson(name: string, maxBytes?: number): unknown {
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    return readPrivateJson(name, undefined, { maxBytes });
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    const file = dataPath(name);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     try {
       renameSync(file, `${file}.bad-${stamp}`);
     } catch {
       // left in place: still logged
     }
-    log('transcribe', 'store unreadable, set aside, starting empty', { file: name });
+    log('transcribe', 'store unreadable, set aside, starting empty', { file: name, problem: e instanceof PrivateFileError ? e.problem : 'error' });
     return undefined;
   }
 }
 
-/** Written whole, through a temporary file, 0600 (its mode set before it takes the name). False when it failed. */
-function write(name: string, value: unknown): boolean {
-  const file = dataPath(name);
-  const tmp = `${file}.tmp`;
+/** Written whole through the sdk's private files (0600, replaced atomically). False when it failed. */
+function write(name: string, value: unknown, maxBytes?: number): boolean {
   try {
-    writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    writePrivateJson(name, value, { maxBytes });
     return true;
   } catch {
     log('transcribe', 'store write failed', { file: name });
@@ -354,13 +350,24 @@ export interface Kept {
 }
 
 export const MAX_KEPT = 5000;
+/**
+ * The largest transcripts.json read or written. Older versions read and wrote it with no limit, and a transcript's
+ * text has none (MAX_KEPT long voice notes go far past the sdk's 16 MB default): a file they wrote is read as before,
+ * and a save drops the oldest transcripts until the file fits, so it never writes one it would refuse to read.
+ */
+export const KEPT_MAX_BYTES = 128 * 1024 * 1024;
+let keptMaxBytes = KEPT_MAX_BYTES;
+/** Tests: the cap of transcripts.json (undefined: KEPT_MAX_BYTES). */
+export function setKeptMaxBytes(n: number | undefined): void {
+  keptMaxBytes = n ?? KEPT_MAX_BYTES;
+}
 let transcripts: Map<string, Kept> | undefined;
 const keyOf = (chatID: string, messageID: string, index: number) => `${chatID}\n${messageID}\n${index}`;
 
 function kept(): Map<string, Kept> {
   if (transcripts) return transcripts;
   transcripts = new Map();
-  const raw = readJson('transcripts.json');
+  const raw = readJson('transcripts.json', keptMaxBytes);
   for (const e of Array.isArray(raw) ? raw : []) {
     if (!Array.isArray(e) || typeof e[0] !== 'string' || !isObj(e[1])) continue;
     const v = e[1];
@@ -370,7 +377,20 @@ function kept(): Map<string, Kept> {
   return transcripts;
 }
 
-const saveKept = (): boolean => write('transcripts.json', [...kept()]);
+/** Saves the transcripts, the oldest dropped first (in memory too) while the file would be over its cap. */
+function saveKept(): boolean {
+  const m = kept();
+  const sizes = [...m].map((e) => Buffer.byteLength(JSON.stringify(e)));
+  // '[', ']', the line end and a comma between entries: at most the sum of the entries, plus one per entry, plus 3.
+  let total = sizes.reduce((sum, n) => sum + n + 1, 3);
+  let i = 0;
+  for (const k of m.keys()) {
+    if (total <= keptMaxBytes) break;
+    total -= sizes[i++]! + 1;
+    m.delete(k);
+  }
+  return write('transcripts.json', [...m], keptMaxBytes);
+}
 
 export const transcriptOf = (chatID: string, messageID: string, index: number): Kept | undefined => kept().get(keyOf(chatID, messageID, index));
 

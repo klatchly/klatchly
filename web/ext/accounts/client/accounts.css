@@ -42,6 +42,13 @@
 .acc-card > .acc-hint { margin: 0 14px 14px; }
 .acc-readonly { text-align: center; }
 
+/* A connector's own setup (ConnectorUI.setup): its button on a card, its panel on its account's page or under its card. */
+.acc-card > .acc-setup-link { margin: 0 14px 14px; align-self: flex-start; text-decoration: none; }
+.acc-setup-card .acc-card-link { cursor: default; }
+.acc-setup-card .acc-setup-link { align-self: flex-start; }
+.acc-setup-body { min-width: 0; overflow-wrap: anywhere; }
+.acc-setup-card > .acc-setup-body { padding: 0 14px 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+
 /* Figures: the number large, its word under it. */
 .acc-figures { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .acc-figures.loading { min-height: 58px; border-radius: 10px; background: var(--pane-2); animation: skeleton 1.4s ease-in-out infinite; }
@@ -111,3 +118,28 @@
 }
 @media (hover: hover) { .acc-back:hover { background: var(--hover); } }
 .acc-detail-head { display: flex; align-items: center; gap: 11px; min-width: 0; }
+
+/* Missing accounts and Reconnect (Reconnect.tsx): the buttons under a card, the login panel in place. */
+.acc-actions-wrap { padding: 0 14px 14px; }
+.space-block .acc-actions-wrap { padding: 10px 0 0; }
+.acc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.acc-login { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--pane-2); min-width: 0; }
+.acc-login-title { margin: 0; font-weight: 650; }
+.acc-login-show { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.acc-login-qr { width: min(260px, 72vw); }
+.acc-login-hint { margin: 0; font-size: 14px; max-width: 420px; }
+.acc-login-code { margin: 0; font: 650 26px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; user-select: all; }
+.acc-login-done p { margin: 0; display: flex; align-items: center; gap: 8px; }
+.acc-login-form { display: flex; flex-direction: column; gap: 10px; }
+.acc-login-field { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+.acc-login-field input { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--pane); color: var(--text); min-width: 0; }
+.acc-login-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.acc-login .space-banner { margin: 0; }
+
+/* "Add a network": the targets, Connect or "in the Beeper app". */
+.acc-add-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.acc-add-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: var(--pane); border: 1px solid var(--line); }
+.acc-add-name { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.acc-add-kind { color: var(--muted); font-size: 13px; }
+.acc-add-elsewhere { margin: 0; font-size: 13px; }
+.acc-add .acc-login { background: var(--pane); }

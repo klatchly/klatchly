@@ -1,6 +1,8 @@
 // "Refresh the app" in Settings (0.9.1): shows the version, reloads, and the session survives. Read-only.
 // sh web/test/e2e/run-offline.sh refresh.e2e.js
 const { check, step, open, enroll, logout, settingsPage, leaveSettings, shot, done } = require('./lib');
+// The version the build shows (vite defines it from web/package.json): read here, never written in the script.
+const VERSION = require('../../package.json').version;
 
 (async () => {
   const s = await open({ locale: 'fr-FR' });
@@ -9,7 +11,8 @@ const { check, step, open, enroll, logout, settingsPage, leaveSettings, shot, do
     await enroll(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await settingsPage(page, 'about');
-    check(/^Version 0\.25\.3$/.test(await page.textContent('[data-testid=app-version]')), 'settings show the version (0.25.3)');
+    const shown = await page.textContent('[data-testid=app-version]');
+    check(/^Version \d+\.\d+\.\d+$/.test(shown) && shown === `Version ${VERSION}`, `settings show the version (${shown}, package ${VERSION})`);
     await page.click('[data-testid=settings-back]');
     await settingsPage(page, 'storage');
     await shot(page, 'refresh-settings');

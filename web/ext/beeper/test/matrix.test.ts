@@ -126,9 +126,10 @@ test('room links: matrix.to links to a room only', () => {
   assert.equal(isRoomLink('#room:example.org'), false);
 });
 
-test('the connector serves the routes', () => {
+test('the connector serves the routes (with its setup routes, setup.test.ts)', async () => {
   const k = beeper.modules.find((m) => m.type === 'connector');
-  assert.equal(k?.routes, matrixRoutes);
+  const r = await new Hono().route('/api/beeper', k!.routes!).request('/api/beeper/matrix/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(r.status, 400, 'matrix.ts answers (a body without a target)');
 });
 
 test('join: the room is joined, waited for, muted, and its chat id returned', async () => {

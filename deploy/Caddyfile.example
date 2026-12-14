@@ -2,7 +2,9 @@
 # .env) and 8080 with KLATCHLY_PORT. Caddy obtains the certificate itself (automatic HTTPS).
 # - Auth is the app's (passkeys): an unauthenticated request gets 200 (the SPA) or a 302 to /, never 401/403; a
 #   refused WebSocket gets 400. The device API under /api/bearer/ (the share package's iOS Shortcut, with a token)
-#   answers 400 bad_token, 404, 413 or 429, never 401/403 either.
+#   answers 400 bad_token, 404, 413 or 429, never 401/403 either. A space's public API under /api/public/ (an MCP
+#   endpoint and its OAuth, for AI agents) answers 401 with WWW-Authenticate where the protocol requires it, rationed
+#   per address (a few a minute, then 429): it stays under ban rules that count 401s (CrowdSec http-generic-401-bf).
 # - flush_interval -1: the WebSocket (/api/ws) and streamed media (Range) must not be buffered.
 # - The log masks the url parameter of /api/media (a media identifier), and the title, text and url of a link shared
 #   into /share (Android's share sheet opens /share?title=&text=&url=: what the user shares stays out of the log).

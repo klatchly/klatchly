@@ -20,11 +20,12 @@ export const examplePackage = {
   // Lower-case, also its folder name and its URL namespace in Settings (/settings/ext/example/…).
   id: 'example',
   // Its own version (x.y.z): bump the major when what other packages use of it (an api.ts) changes.
-  version: '1.0.0',
+  version: '1.0.1',
   // The extension API versions it works with (server/extension.ts EXTENSION_API): 1.15 brought client/src/sdk.ts,
-  // 1.16 the capability declarations (network / listen / files / spawns, below).
+  // 1.16 the capability declarations (network / listen / files / spawns, below), 2.6 the private files (its
+  // preference is written with writePrivateJson).
   // Out of range, the package stays off with the reason in Settings → Extensions; the rest of the app starts.
-  klatchly: '^2.0',
+  klatchly: '^2.6',
   // Environment variables it reads: `config` for those it needs (off while one is unset), `optionalConfig` for
   // those with a default. Every process.env read in the package must be declared here (boundary test).
   config: [],

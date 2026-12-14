@@ -24,6 +24,10 @@ fingerprints (`test/contract.json`, `ext/*/contract.json`; `npm run contracts` r
 an intended version bump), the string catalogues (`test/i18n.test.ts`, `ext/build.test.ts`) and the whole build
 (`ext/build.test.ts`: each package removed or turned off in turn, nothing left running).
 
+The beeper-server image's build helpers have their own offline tests (stdlib Python, from the repository root):
+`PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s server -p 'test_*.py'` (`server/fetch.py` follows a
+redirect only to HTTPS on Beeper's download host); CI runs them with `bash -n scripts/beeper-signin.sh`.
+
 ### On any package list
 
 The tests hold for any package list (`web/scripts/compose-packages.mjs`: `KLATCHLY_PACKAGES`, else `ext/packages.json`).

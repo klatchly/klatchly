@@ -2,8 +2,12 @@
 // (AccountsSource: server/source.ts, on the core's ModuleContext.chatSources). Types only. Not a public entry
 // (api.ts): no other package uses it.
 
-/** Desktop API Account.status (the connector contract's AccountStatus), and 'unknown' when a source does not say. */
+/**
+ * Desktop API Account.status (the connector contract's AccountStatus), 'unknown' when a source does not say, and
+ * 'missing': seen connected, its source now answers without it (Klatchly's own observation).
+ */
 export type AccountStatus =
+  | 'missing'
   | 'connected'
   | 'connecting'
   | 'backfilling'
@@ -27,7 +31,7 @@ export interface SourceAccount {
   source: string;
   /** Network name as the source gives it ('WhatsApp'); the bridge type when it gives none. */
   network: string;
-  bridge?: { type: string; provider?: BridgeProvider };
+  bridge?: { type: string; provider?: BridgeProvider; id?: string };
   /** The account's own identity. Phone numbers and emails: shown to the signed-in user only, never logged. */
   user: { fullName?: string; username?: string; phoneNumber?: string; email?: string };
   status: AccountStatus;
@@ -57,6 +61,11 @@ export interface StatsResult {
   complete: boolean;
   /** When they were counted (ISO). */
   at: string;
+  /**
+   * The sources (connector ids) whose chats could not be counted this time: their accounts are missing from
+   * `byAccount` without having no chats (their figures are unknown, not zero). Absent when every source answered.
+   */
+  failed?: string[];
 }
 
 /** A chat in an account's recent list: no message content. */
@@ -78,6 +87,8 @@ export interface SourceName {
   hint?: Readonly<Record<string, string>>;
   /** It can show the QR code that signs its session in again (GET /networks/qr/:source). */
   qr?: boolean;
+  /** It can connect and reconnect accounts step by step (POST /networks/login): the Reconnect button. */
+  login?: boolean;
   ok: boolean;
 }
 
@@ -97,6 +108,86 @@ export interface AccountsSource {
   recentChats(accountID: string, n: number): Promise<RecentChat[]>;
   /** A source's sign-in QR code (null: it has none). */
   loginQR(sourceID: string): Promise<QrReply | null>;
+  /** What the sources can (re)connect (the core's ChatSources.loginTargets); `fresh`: not from the last minute. */
+  loginTargets(opts?: { fresh?: boolean }): Promise<{ targets: LoginTarget[]; sources: SourceName[] }>;
+  /** A login session on a source (null: it has none), its state, a form's values, cancelled. */
+  startLogin(sourceID: string, req: { target?: string; accountID?: string }): Promise<SourceLogin | null>;
+  loginState(sourceID: string, id: string): Promise<SourceLogin | null>;
+  submitLogin(sourceID: string, id: string, stepID: string, fields: Record<string, string>): Promise<SourceLogin | null>;
+  cancelLogin(sourceID: string, id: string): Promise<boolean>;
+}
+
+/** Something a source can (re)connect accounts through (the core's SourceLoginTarget). */
+export interface LoginTarget {
+  source: string;
+  id: string;
+  name: string;
+  network?: string;
+  provider?: string;
+  accountIDs?: string[];
+  /** Accounts its source remembers and no longer lists (shown as missing). */
+  lostAccountIDs?: string[];
+  available: boolean;
+  hint?: Readonly<Record<string, string>>;
+  codeLifetime?: number;
+}
+
+/** A login session as a source gives it (the core's LoginSession, checked: a QR code's payload in `display.data`). */
+export interface SourceLogin {
+  id: string;
+  target: string;
+  status: LoginStatus;
+  step?:
+    | { type: 'user_input'; stepID: string; instructions?: string; fields: LoginField[] }
+    | { type: 'display_and_wait'; stepID: string; instructions?: string; display: { type: 'qr' | 'code'; data: string } | { type: 'emoji' | 'nothing' } }
+    | { type: 'cookies'; stepID: string; instructions?: string }
+    | { type: 'complete'; instructions?: string };
+  accountID?: string;
+  /** Its source was lost mid-step (beeper-server restarted): checking whether it went through (extension API 2.8). */
+  verifying?: boolean;
+  error?: { code: string; message?: string };
+}
+
+export type LoginStatus = 'waiting_for_input' | 'waiting_for_display' | 'waiting_for_cookies' | 'complete' | 'cancelled' | 'failed';
+
+export interface LoginField {
+  id: string;
+  type?: string;
+  label?: string;
+  placeholder?: string;
+  optional?: boolean;
+}
+
+/** A step as the page shows it: a QR code as a picture (PNG, base64), never its payload. */
+export type LoginStepView =
+  | { type: 'user_input'; stepID: string; instructions?: string; fields: LoginField[] }
+  | { type: 'display_and_wait'; stepID: string; instructions?: string; display: { type: 'qr'; image: string } | { type: 'code'; code: string } | { type: 'emoji' } | { type: 'nothing' } }
+  | { type: 'cookies'; instructions?: string }
+  | { type: 'complete'; instructions?: string };
+
+/**
+ * POST /api/networks/login, GET /api/networks/login/:id, POST …/:id/step: a login under way, as the page shows it.
+ * Never cached (no-store).
+ */
+export interface LoginView {
+  /** The page's id for it (not the source's). */
+  id: string;
+  source: string;
+  target: string;
+  /** The target's name ('Signal') and where it runs, its hint by language, how long a code lives (s). */
+  name?: string;
+  provider?: string;
+  hint?: Readonly<Record<string, string>>;
+  codeLifetime?: number;
+  status: LoginStatus;
+  step?: LoginStepView;
+  /** The account signed in, once complete. */
+  accountID?: string;
+  /** Checking whether it went through, its source lost mid-step (a waiting status meanwhile, no step). */
+  verifying?: true;
+  error?: { code: string; message?: string };
+  /** When the current code was first shown (ISO): its age. */
+  shownAt?: string;
 }
 
 // ── What the server half answers (GET /api/networks/…) ──
@@ -104,8 +195,13 @@ export interface AccountsSource {
 /** An account as the dashboard shows it. */
 export interface AccountView extends Omit<SourceAccount, 'capabilities'> {
   health: Health;
-  /** Since when Klatchly has seen this status (ISO): Klatchly's own observation, the sources give no time. */
+  /**
+   * Since when Klatchly has seen this status (ISO): Klatchly's own observation, the sources give no time. For a
+   * missing account: when it was last listed.
+   */
   since: string;
+  /** No longer listed by its source, which answers (status 'missing'): kept 30 days, or until forgotten. */
+  missing?: true;
 }
 
 /** GET /api/networks/overview */

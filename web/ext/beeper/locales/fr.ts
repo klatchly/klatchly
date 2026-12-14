@@ -1,4 +1,4 @@
-import type { BeeperAbout, BeeperMatrix } from './en.js';
+import type { BeeperAbout, BeeperMatrix, BeeperStatus } from './en.js';
 
 export const about = {
   name: 'Beeper (API Desktop)',
@@ -36,3 +36,33 @@ export const matrix = {
   errLeave: 'Impossible de quitter le salon. Réessayez.',
   errLeaveUnavailable: 'Ce serveur Beeper ne permet pas à Klatchly de quitter des salons. Quittez-le depuis une app Beeper.',
 } satisfies BeeperMatrix;
+
+export const status = {
+  settingsTitle: 'Beeper',
+  banner: {
+    'signed-out': 'Beeper est déconnecté : aucun nouveau message n’arrive.',
+    'token-rejected': 'Beeper n’accepte plus le jeton de Klatchly.',
+    'needs-verification': 'En attente de la vérification de l’appareil.',
+    'needs-secrets': 'Beeper a besoin de ses clés de chiffrement (vérification).',
+    down: 'beeper-server est injoignable.',
+    otherAccount: (user: string) => `beeper-server est maintenant connecté à un AUTRE compte (${user}) : à corriger depuis le terminal (docs).`,
+    fix: 'Réparer',
+    open: 'Ouvrir',
+  },
+  push: {
+    title: 'Klatchly · Beeper',
+    unwell: {
+      'signed-out': 'Beeper est déconnecté : aucun nouveau message n’arrive. Reconnectez-le dans Réglages → Beeper.',
+      'token-rejected': 'Beeper refuse le jeton de Klatchly : les messages n’arrivent plus. Voir Réglages → Beeper.',
+      'needs-verification': 'Beeper attend la vérification de son appareil. Ouvrez Réglages → Beeper.',
+      'needs-secrets': 'Beeper a besoin de ses clés de chiffrement : vérifiez-le dans Réglages → Beeper.',
+      down: 'beeper-server ne répond plus depuis quelques minutes.',
+    },
+    reminderPrefix: 'Toujours : ',
+    recovered: 'Beeper fonctionne de nouveau.',
+    signedIn: (user: string, device: string) => `Beeper a été connecté depuis Klatchly (${user}, appareil ${device}). Ce n’est pas vous ? Voir Réglages → Beeper.`,
+    otherAccount: (user: string) => `beeper-server a été connecté à un AUTRE compte (${user}). Klatchly ne l’utilise pas : à corriger depuis le terminal.`,
+    unexpectedAccount: (user: string, expected: string) =>
+      `Klatchly lit maintenant beeper-server en tant que ${user}, et non ${expected} attendu. Si c’est voulu, confirmez-le depuis le terminal (cli.js beeper reset-identity).`,
+  },
+} satisfies BeeperStatus;

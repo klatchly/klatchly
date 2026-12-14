@@ -50,6 +50,7 @@ export function fakeChats(messages: Record<string, ReadMessage> = {}, recent: Re
     readAudio: async (chatID, id, index) => (calls.push(`audio ${chatID} ${id} ${index}`), null),
     recentMessages: async (chatID) => (calls.push(`recent ${chatID}`), recent),
     readRange: async (chatID) => (calls.push(`range ${chatID}`), { messages: [...recent].reverse(), truncated: false, reached: true }),
+    searchMessages: async () => [],
   };
   return { reader, calls };
 }

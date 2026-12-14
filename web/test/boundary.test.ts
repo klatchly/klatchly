@@ -375,6 +375,8 @@ const GLOBALS: [RegExp, Capability, string][] = [
   [/(?<![\w.$])globalThis\.fetch\b/, 'network', 'fetch()'],
   [/\bnew\s+(?:globalThis\.)?(WebSocket|EventSource)\s*\(/, 'network', 'new WebSocket/EventSource'],
   [/\.listen!?\s*\(/, 'listen', '.listen()'],
+  // The sdk's private files and secret files (API 2.6) touch files as node:fs does.
+  [/(?<![\w.$])(readPrivateJson|writePrivateJson|removePrivate|readSecretFile)\s*(<[^>\n]*>)?\s*\(/, 'files', 'the sdk\'s private or secret files'],
 ];
 const CAP_HELP: Record<Capability, string> = {
   network: "network: ['KLATCHLY_X_URL'] (the declared variable holding the address), a host name, or '*'",
@@ -437,6 +439,8 @@ test('the capability scan: undeclared use fails, declared or type-only use passe
   assert.match(scan("const { spawn } = await import('node:child_process');").join(), /node:child_process without a declaration: add spawns: true/);
   assert.match(scan("import { readFileSync } from 'node:fs';").join(), /add files: /);
   assert.match(scan('await ctx.listen!(host, port, handler);').join(), /\.listen\(\) without a declaration: add listen: /);
+  assert.match(scan("const v = readPrivateJson<X>('x.json', parse);").join(), /private or secret files without a declaration: add files: /);
+  assert.match(scan('const k = readSecretFile(path);').join(), /add files: /);
   // Declared: nothing to say.
   assert.deepEqual(scan("import { connect } from 'node:net';\nawait fetch(u);", { network: true }), []);
   // Types only, a method named fetch, a call of x.fetch, a comment: not a use.
@@ -453,7 +457,7 @@ test("what a package's server code reaches outside the app is declared in its pa
   const all = new Map(packageIds().map((p) => [p, serverSources(p)]));
   // The scan sees what it is about in the tree (a guard against patterns that silently match nothing).
   const sees = (pkg: string, c: Capability) => capabilityProblems(pkg, all.get(pkg)!, NONE).some((x) => x.includes(`add ${CAP_HELP[c]}`));
-  if (all.has('example')) assert.ok(sees('example', 'files'), 'example: its node:fs');
+  if (all.has('example')) assert.ok(sees('example', 'files'), 'example: its private file (writePrivateJson)');
   if (all.has('llm')) assert.ok(sees('llm', 'network'), 'llm: its fetch()');
   // (A listener: no public package has one; the synthetic case above covers its pattern.)
   const bad: string[] = [];

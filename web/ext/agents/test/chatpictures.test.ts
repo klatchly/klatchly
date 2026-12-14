@@ -33,7 +33,7 @@ const llm = fakeRuntime('llm', [{ id: 'brief', label: 'Brief', space: false }], 
 useFakeRuntimes({ hermes: hermes.runtime, llm: llm.runtime });
 const actor: ChatActor = {
   recentMessages: async () => [],
-  chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true }),
+  chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true, formatting: {} }),
   canSend: () => true,
   send: async () => ({}),
 };

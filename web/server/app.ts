@@ -25,6 +25,7 @@ import { notifyRoutes } from './notify.js';
 import { chatMediaRoutes } from './chatmedia.js';
 import { forwardRoutes } from './forward.js';
 import { readAllRoutes } from './readall.js';
+import { prefsRoutes } from './prefs.js';
 import { quietRoutes } from './quiet.js';
 import { readingRoutes } from './reading.js';
 import { chatEventsRoutes } from './chatevents.js';
@@ -87,6 +88,8 @@ function apiRoute(method: string, path: string, registry: Registry): string {
 export const MEDIA_FILE = ':file{[a-z0-9]{1,16}\\.[a-z0-9]{2,5}}';
 // The spaces' device APIs (ServerSpace.bearerRoutes): /api/bearer/<space id>/…
 const BEARER_PREFIX = '/api/bearer/';
+// The spaces' public APIs (ServerSpace.publicRoutes): /api/public/<space id>/… (no session, the module's own credentials).
+const PUBLIC_PREFIX = '/api/public/';
 // The core's own media relays; the connectors' (ConnectorShape.mediaRoutes) are the registry's (isMediaRoute).
 const MEDIA_PATH = /^\/api\/(media|preview-img|thumb)(\/[a-z0-9]{1,16}\.[a-z0-9]{2,5})?$/;
 
@@ -175,7 +178,7 @@ export function createApp(registry = new Registry([])) {
   // Resolve the session (if any) and slide its expiry (never past its absolute end: sessions.ts SESSION_MAX_MS).
   // Not for the spaces' device APIs (/api/bearer/): a cookie is never a way in there, so it is not even read.
   app.use('*', async (c, next) => {
-    if (c.req.path.startsWith(BEARER_PREFIX)) return next();
+    if (c.req.path.startsWith(BEARER_PREFIX) || c.req.path.startsWith(PUBLIC_PREFIX)) return next();
     const v = sessions.validate(readSessionCookie(c));
     if (v) {
       c.set('session', v.hash);
@@ -205,6 +208,35 @@ export function createApp(registry = new Registry([])) {
   // below never read that header. Refusals are 400/404/413/429, never 401/403 (deploy/Caddyfile.example).
   for (const [at, routes] of registry.bearerRoutes()) app.route(at, routes);
   app.all(`${BEARER_PREFIX}*`, (c) => c.json({ error: 'not_found' }, 404));
+
+  // The spaces' public APIs (ServerSpace.publicRoutes, API 2.2): OAuth clients and MCP clients, which bring no session
+  // and maybe no token yet. Same place as the device APIs (no cookie read, before the origin check); the module checks
+  // its credentials. Anything else under the prefix is a 404.
+  for (const [at, routes] of registry.publicRoutes()) app.route(at, routes);
+  app.all(`${PUBLIC_PREFIX}*`, (c) => c.json({ error: 'not_found' }, 404));
+
+  // OAuth metadata of the spaces that are authorization servers (ServerSpace.oauth): RFC 8414 / RFC 9728 at the
+  // well-known addresses, with the path of the space's public API inserted, and the variants clients try (the
+  // OpenID name, the address without a path when one space alone has metadata). Every variant answers rather than
+  // 404 (a burst of 404s on distinct addresses is what the proxy's probing rules count). The protected resource
+  // metadata is asked for the path read after the well-known name (API 2.3): a space with several MCP addresses
+  // names the one asked about.
+  const wellKnown = (kind: 'authorizationServer' | 'protectedResource') => (c: Context<Env>) => {
+    const rest = c.req.path.replace(/^\/\.well-known\/[a-z-]+/, '');
+    const spaces = registry.oauthSpaces();
+    const m = /^\/api\/public\/([a-z][a-z0-9-]{0,31})(?:\/.*)?$/.exec(rest);
+    const space = m ? spaces.find((x) => x.id === m[1]) : rest === '' && spaces.length === 1 ? spaces[0] : undefined;
+    if (!space) return c.json({ error: 'not_found' }, 404);
+    c.header('Cache-Control', 'no-store');
+    c.header('Access-Control-Allow-Origin', '*');
+    return c.json(kind === 'protectedResource' ? space.oauth.protectedResource(config().origin, rest) : space.oauth.authorizationServer(config().origin));
+  };
+  app.get('/.well-known/oauth-authorization-server', wellKnown('authorizationServer'));
+  app.get('/.well-known/oauth-authorization-server/*', wellKnown('authorizationServer'));
+  app.get('/.well-known/openid-configuration', wellKnown('authorizationServer'));
+  app.get('/.well-known/openid-configuration/*', wellKnown('authorizationServer'));
+  app.get('/.well-known/oauth-protected-resource', wellKnown('protectedResource'));
+  app.get('/.well-known/oauth-protected-resource/*', wellKnown('protectedResource'));
 
   // CSRF: state-changing API calls must come from our own origin.
   app.use('/api/*', async (c, next) => {
@@ -275,6 +307,8 @@ export function createApp(registry = new Registry([])) {
   app.route('/api', readingRoutes);
   app.route('/api', chatEventsRoutes);
   app.route('/api', quietRoutes);
+  // App preferences that follow the owner on every device (Settings → General → Sending): server-wide.
+  app.route('/api', prefsRoutes);
   app.route('/api', newChatRoutes);
   app.route('/api', relay);
   // Each package module's API under /api/<its id>/ only: it can neither shadow a core route nor add middleware

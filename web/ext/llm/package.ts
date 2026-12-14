@@ -7,10 +7,11 @@ import type { PackageInfo } from '#core/extension.js';
 export const llmPackage = {
   id: 'llm',
   // 1.1: providers set in Settings, uses (use, completeFor, labelFor). 1.2: pictures in a turn (ContentPart).
-  version: '1.2.0',
+  version: '1.2.1',
   // 1.3: the step-up of sensitive changes (sdk requireStepUp).
   // 1.16: its capability declarations (network / listen / files / spawns, below).
-  klatchly: '^2.0',
+  // 2.6: its settings and keys through the sdk's private files, the server's key through readSecretFile.
+  klatchly: '^2.6',
   // The server's provider, all optional since 1.1 (Settings → Providers adds others): its endpoint (…/v1), its
   // default model and fallback, who answers (the privacy line), its key file. With KLATCHLY_LLM_URL set, the model
   // and the key are checked (server/index.ts).

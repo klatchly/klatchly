@@ -252,7 +252,7 @@ test('routes: the manifest decides which agents, their colour, access and disclo
   useFakeRuntimes({ hermes: hermes.runtime, llm: llm.runtime });
   const actor: ChatActor = {
     recentMessages: async () => [],
-    chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true }),
+    chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true, formatting: {} }),
     canSend: () => true,
     send: async () => ({}),
   };

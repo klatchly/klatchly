@@ -2,7 +2,7 @@
 // text, "• " lists, the preview behind the field, the help, what the chat's network displays, and an edit that keeps
 // the formatting. The TEST chat is served with WhatsApp-like formatting (the fakes list none), then as it is (plain).
 // Writes: one message in the test chat (to edit it). sh web/test/e2e/run-offline.sh format.e2e.js
-const { BASE, TEST_CHAT, check, open, enroll, logout, shot, done } = require('./lib');
+const { BASE, SHOTS, TEST_CHAT, check, open, enroll, logout, shot, done } = require('./lib');
 
 const chatURL = `${BASE}/chat/${encodeURIComponent(TEST_CHAT)}`;
 const WA = { bold: 2, italic: 2, strikethrough: 2, inline_code: 2, code_block: 2, blockquote: 2, user_link: 1 };
@@ -48,6 +48,36 @@ async function paste(page, html, plain) {
   await page.waitForTimeout(100);
   return taken;
 }
+
+/**
+ * The preview against the field: the same box, scrollbar and scrolling, and every line of its text drawn in it. Read
+ * in the next frame, as painted: the browser scrolls the caret into view after the input, and the preview follows on
+ * the scroll event, which comes before that frame's paint.
+ */
+const inStep = (page) =>
+  page.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => r()));
+    const p = document.querySelector('.field-wrap .md-preview');
+    const f = document.querySelector('[data-testid=composer-input]');
+    if (!p) return { ok: false, why: 'no preview' };
+    const a = p.getBoundingClientRect();
+    const b = f.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+    const lines = new Set(rects.map((r) => Math.round(r.top))).size;
+    const lh = parseFloat(getComputedStyle(f).lineHeight);
+    const pad = parseFloat(getComputedStyle(f).paddingTop) + parseFloat(getComputedStyle(f).paddingBottom);
+    const fieldLines = Math.round((f.scrollHeight - pad) / lh);
+    const scrolls = f.scrollHeight > f.clientHeight + 1;
+    // Unscrolled, every line sits inside the preview's box (no clipped line under the field's text).
+    const drawn = scrolls || rects.every((r) => r.top >= a.top - 0.5 && r.bottom <= a.bottom + 0.5);
+    const m = { fH: b.height, pH: a.height, fTop: b.top, pTop: a.top, fW: f.clientWidth, pW: p.clientWidth, fScroll: f.scrollTop, pScroll: p.scrollTop, fSH: f.scrollHeight, pSH: p.scrollHeight, lines, fieldLines, scrolls, drawn };
+    m.ok = Math.abs(a.height - b.height) < 1 && Math.abs(a.top - b.top) < 1 && f.clientWidth === p.clientWidth && Math.abs(f.scrollTop - p.scrollTop) <= 1 && Math.abs(f.scrollHeight - p.scrollHeight) <= 2 && lines === fieldLines && drawn;
+    return m;
+  });
+const LONG_FR =
+  "Bonjour, je voulais te dire que la réunion de demain matin est déplacée à quatorze heures parce que le directeur ne pourra pas être présent avant midi, et j'aimerais qu'on prépare ensemble la présentation des résultats trimestriels si tu as un moment cet après-midi.";
 
 (async () => {
   const s = await open();
@@ -136,6 +166,39 @@ async function paste(page, html, plain) {
     });
     check(Math.abs(wrap.p - wrap.f) <= 2, `the preview wraps like the field (${JSON.stringify(wrap)})`);
     await shot(page, 'format-preview');
+
+    // A long text typed key by key (the field grows line by line), then pasted in one go, then past the field's
+    // maximum height (it scrolls): the preview keeps the field's box, scrolling and lines after every change.
+    for (const [w, h] of [[1500, 900], [900, 800]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await input.fill('');
+      await input.focus();
+      const off = [];
+      for (const key of LONG_FR) {
+        await input.pressSequentially(key);
+        const m = await inStep(page);
+        if (!m.ok) off.push({ at: (await value(page)).length, ...m });
+      }
+      const typed = await inStep(page);
+      check(off.length === 0 && typed.lines >= 3, `${w}px: typed key by key, the preview stays on the field (${typed.lines} lines${off.length ? `; off: ${JSON.stringify(off.slice(0, 2))}` : ''})`);
+      await page.locator('.field-wrap').screenshot({ path: `${SHOTS}/format-preview-typed-${w}.png` });
+      await input.fill('');
+      await input.focus();
+      await page.keyboard.insertText(LONG_FR);
+      await page.waitForTimeout(50);
+      const pasted = await inStep(page);
+      check(pasted.ok, `${w}px: pasted in one go, the preview fits the field (${JSON.stringify(pasted)})`);
+      await page.keyboard.insertText(` ${LONG_FR} ${LONG_FR}`);
+      await page.waitForTimeout(50);
+      const max = await inStep(page);
+      check(max.ok && max.scrolls && max.fScroll > 0, `${w}px: at the maximum height, the same scrolling (${JSON.stringify(max)})`);
+      await page.locator('.field-wrap').screenshot({ path: `${SHOTS}/format-preview-max-${w}.png` });
+      await input.evaluate((el) => (el.scrollTop = 0));
+      await page.waitForTimeout(100);
+      const top = await inStep(page);
+      check(top.ok && top.fScroll === 0, `${w}px: scrolled back up, the preview follows (${JSON.stringify(top)})`);
+    }
+    await page.setViewportSize({ width: 1200, height: 800 });
 
     // Help (Ctrl+/): the link shortcut marked as not shown on WhatsApp.
     await input.fill('');

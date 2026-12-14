@@ -55,6 +55,9 @@ jobs:
       - run: npm run typecheck
       # The personal-strings part of test/privacy.test.ts is skipped (no web/test/.privacy-denylist here).
       - run: npm test
+      # The beeper-server image's build helpers (stdlib Python, offline) and the sign-in script's syntax.
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s ../server -p 'test_*.py'
+      - run: bash -n ../scripts/beeper-signin.sh
       - run: npm run build
       # What the image ships (production packages, the browser bundle as built): fails on GPL, AGPL, a missing or
       # unknown license; LGPL-3.0-or-later only for sharp's libvips (allowlist and reasons: POLICY in the script).

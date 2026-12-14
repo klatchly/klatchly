@@ -41,6 +41,28 @@ export interface ChatInfo {
   source: string;
   /** Whether a send may quote a message (replyTo): false where the network has no replies (some connectors). (1.8.0) */
   replies: boolean;
+  /**
+   * The formatting the chat displays, by feature (bold, italic, strikethrough, inline_code, code_block, blockquote,
+   * headers, inline_link; 2 = displayed), as the composer reads it; null: all the Markdown. (2.2.0)
+   */
+  formatting: Record<string, number> | null;
+}
+
+// What a network's app really shows, where its bridge says more (the client's caps.ts SHOWN): Instagram shows the
+// Meta bridge's *bold*, `code` and "> " as typed.
+const SHOWN: Readonly<Record<string, Record<string, number>>> = { Instagram: {} };
+
+/** A chat's displayed formatting (ChatInfo.formatting): the client's chatNetwork, on the server. */
+export function chatFormatting(c: { network?: string; capabilities?: unknown }, displaysMarkdown: boolean): Record<string, number> | null {
+  const shown = c.network ? SHOWN[c.network] : undefined;
+  if (shown) return { ...shown };
+  const f = (c.capabilities as { formatting?: unknown } | undefined)?.formatting;
+  if (f && typeof f === 'object' && !Array.isArray(f)) {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(f as Record<string, unknown>)) if (typeof v === 'number') out[k] = v;
+    return out;
+  }
+  return displaysMarkdown ? null : {};
 }
 
 export interface ChatActor {
@@ -115,7 +137,8 @@ export function chatActor(pkg: string, live: () => boolean = () => true): ChatAc
       // Capabilities as the bridge reports them: none known means no restriction (caps.ts).
       const caps = c.capabilities as { reply?: number } | undefined;
       const replies = !caps || !Object.keys(caps).length || (caps.reply ?? 0) >= 1;
-      return { title: c.title ?? '', type: c.type ?? 'single', network, selfName: self?.fullName?.trim() || null, source: source.id, replies };
+      const formatting = chatFormatting(c, !!source.displaysMarkdown?.(c));
+      return { title: c.title ?? '', type: c.type ?? 'single', network, selfName: self?.fullName?.trim() || null, source: source.id, replies, formatting };
     },
     canSend: (chatID) => live() && !!connectorFor(chatID)?.capabilities.actorSend,
     async send(chatID, text, replyTo) {

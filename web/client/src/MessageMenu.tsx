@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Lazy } from './lazy';
 import { allowedReactions, canReact, canReply } from './caps';
 import { useConv, type MenuMode } from './convctx';
-import { ALL_EMOJI, CATEGORIES, searchEmoji } from './emoji';
+import { EmojiPicker } from './EmojiPicker';
 import { groupKey, groupReactions, quickReactions, recentReactions, sendableKey } from './reactions';
 import { ReactionGlyph } from './MessageItem';
 import type { Message } from './types';
@@ -25,106 +25,6 @@ export interface MenuState {
   link?: string;
   /** Index of the attachment under the pointer / finger. */
   att?: number;
-}
-
-/** Arrow keys move between the emoji buttons of a grid (rows computed from the layout). */
-function gridKeys(e: ReactKeyboardEvent<HTMLDivElement>) {
-  const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
-  if (!keys.includes(e.key)) return;
-  const btns = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.emoji-btn')];
-  const i = btns.indexOf(document.activeElement as HTMLButtonElement);
-  if (i < 0 || !btns.length) return;
-  e.preventDefault();
-  const top0 = btns[0]!.offsetTop;
-  const cols = Math.max(1, btns.findIndex((b) => b.offsetTop !== top0) === -1 ? btns.length : btns.findIndex((b) => b.offsetTop !== top0));
-  const j =
-    e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowUp' ? i - cols : e.key === 'ArrowDown' ? i + cols : e.key === 'Home' ? 0 : btns.length - 1;
-  btns[Math.max(0, Math.min(btns.length - 1, j))]!.focus();
-}
-
-function EmojiGrid({ list, label, mine, onPick, testid }: { list: string[]; label: string; mine: (e: string) => boolean; onPick: (e: string) => void; testid?: string }) {
-  const t = useT();
-  return (
-    <div className="picker-grid" role="group" aria-label={label} onKeyDown={gridKeys} data-testid={testid}>
-      {list.map((e) => (
-        <button key={e} type="button" className={`emoji-btn ${mine(e) ? 'mine' : ''}`} aria-label={t.menu.reactWith(e)} aria-pressed={mine(e)} data-testid="picker-emoji" onClick={() => onPick(e)}>
-          {e}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function EmojiPicker({ allowed, recent, mine, onPick, single }: { allowed?: string[]; recent: string[]; mine: (e: string) => boolean; onPick: (e: string) => void; single: boolean }) {
-  const t = useT();
-  const [cat, setCat] = useState(0);
-  const [q, setQ] = useState('');
-  const pool = allowed ?? ALL_EMOJI;
-  const results = q.trim() ? searchEmoji(q, pool) : null;
-  const category = CATEGORIES[cat]!;
-  return (
-    <div className="picker" data-testid="emoji-picker">
-      <input
-        type="search"
-        className="picker-search"
-        placeholder={t.reactions.search}
-        aria-label={t.reactions.search}
-        data-testid="picker-search"
-        value={q}
-        autoFocus={window.matchMedia('(hover: hover) and (pointer: fine)').matches}
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            e.currentTarget.parentElement?.querySelector<HTMLButtonElement>('.picker-grid button')?.focus();
-          }
-        }}
-      />
-      {single && <p className="picker-hint">{t.reactions.oneOnly}</p>}
-      {results ? (
-        results.length ? (
-          <EmojiGrid list={results.slice(0, 160)} label={t.reactions.search} mine={mine} onPick={onPick} testid="picker-results" />
-        ) : (
-          <p className="picker-empty" data-testid="picker-empty">{t.reactions.noResults}</p>
-        )
-      ) : (
-        <div className="picker-scroll">
-          {recent.length > 0 && (
-            <>
-              <h3 className="picker-title">{t.reactions.recent}</h3>
-              <EmojiGrid list={recent} label={t.reactions.recent} mine={mine} onPick={onPick} testid="picker-recent" />
-            </>
-          )}
-          {allowed ? (
-            <>
-              <h3 className="picker-title">{t.reactions.available}</h3>
-              <EmojiGrid list={allowed} label={t.reactions.available} mine={mine} onPick={onPick} testid="picker-allowed" />
-            </>
-          ) : (
-            <>
-              <div className="picker-tabs" role="tablist" aria-label={t.menu.moreReactions}>
-                {CATEGORIES.map((c, i) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={i === cat}
-                    aria-label={t.reactions.categories[c.id]}
-                    title={t.reactions.categories[c.id]}
-                    className={i === cat ? 'on' : ''}
-                    onClick={() => setCat(i)}
-                  >
-                    {c.icon}
-                  </button>
-                ))}
-              </div>
-              <EmojiGrid list={category.emoji} label={t.reactions.categories[category.id]} mine={mine} onPick={onPick} />
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** Who reacted with what: every pill, or one (groupID), our own reaction first. */

@@ -1,5 +1,5 @@
-import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dataPath, log } from '#core/sdk.js';
+import { renameSync } from 'node:fs';
+import { dataPath, log, readPrivateJson, readSecretFile, writePrivateJson } from '#core/sdk.js';
 import { isKind, KIND_INFO, SERVER_PROVIDER, type ProviderKind } from '../kinds.js';
 
 // The providers (Settings → Providers) and the models chosen per use (Settings → Default models), in the data
@@ -97,7 +97,7 @@ let envKey: string | null | undefined;
 export function serverKey(): string | null {
   if (envKey === undefined) {
     try {
-      envKey = readFileSync(env().keyFile, 'utf8').trim() || null;
+      envKey = readSecretFile(env().keyFile);
     } catch {
       envKey = null;
     }
@@ -143,11 +143,10 @@ const empty = (): Saved => ({ providers: [], server: { models: null }, routes: {
  * is set aside as <name>.bad-<time> and logged before starting empty: a later save never overwrites it silently.
  */
 function readJson(name: string): unknown {
-  const file = dataPath(name);
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as unknown;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return readPrivateJson(name);
+  } catch {
+    const file = dataPath(name);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const aside = `${name}.bad-${stamp}`;
     try {
@@ -196,14 +195,10 @@ function keyData(): Record<string, string> {
   return keys;
 }
 
-/** Written whole, through a temporary file, 0600 (its mode set before it takes the name). False when it failed. */
+/** Written whole through the sdk's private files (0600, replaced atomically). False when it failed. */
 function write(name: string, value: unknown): boolean {
-  const file = dataPath(name);
-  const tmp = `${file}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    writePrivateJson(name, value);
     return true;
   } catch {
     log('llm', 'store write failed', { file: name });

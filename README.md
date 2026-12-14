@@ -79,10 +79,11 @@ All screenshots, with captions: [docs/screenshots](docs/screenshots/README.md).
 ## Requirements
 
 - A Linux host with Docker Engine and the Compose plugin (x86-64: beeper-server is published for `linux-x64`).
-- A Beeper account.
+- A Beeper account, and another device signed in to it (Beeper Desktop or mobile) to verify the server's device.
 - A domain name and a reverse proxy that terminates TLS (an example for Caddy is in `deploy/Caddyfile.example`), or a
   tunnel such as Cloudflare Tunnel. HTTPS is required: passkeys and Web Push only work on a secure origin.
 - About 2 GB of RAM for the two containers.
+- `python3` on the host, for the sign-in script.
 
 ## Quick start
 
@@ -93,15 +94,26 @@ docker compose config             # check the resolved configuration; changes no
 docker compose build              # builds both images locally (beeper-server is downloaded from Beeper here)
 ```
 
-1. **Sign beeper-server in to your Beeper account** and write its access token to the file named by
-   `BEEPER_TOKEN_PATH` (mode 0400, owned by `KLATCHLY_UID`). A beeper-server that is not signed in yet lets anyone who
-   can reach it sign it in to *their* account: never publish its port. _(The step-by-step guide is being
-   translated; see `docs/self-hosting.md`.)_
+`docker compose build` fetches Beeper's current stable beeper-server build and checks it against the SHA-512 that
+Beeper's update feed publishes. To build one exact version instead, set `BEEPER_VERSION` and `BEEPER_SHA256` in `.env`
+(the image records both: `docker run --rm --entrypoint cat beeper-server:latest /opt/beeper/BUILD`).
+
+1. **Sign beeper-server in to your Beeper account**: `docker compose up -d beeper-server`, then
+   `scripts/beeper-signin.sh`. It asks for your account's e-mail address and the code Beeper sends you, and writes the
+   access token to the file named by `BEEPER_TOKEN_PATH` (mode 0400, owned by `KLATCHLY_UID`) without printing it. A
+   beeper-server that is signed out (not signed in yet, or one that lost its session) lets anyone who can reach it
+   sign it in to *their* account: never publish its port. Then verify the server's device from your other Beeper
+   device. Step by step: [docs/self-hosting.md](docs/self-hosting.md#first-run). If beeper-server ever loses its
+   session, Klatchly shows a banner and notifies your devices, and Settings → Beeper signs it in again and verifies
+   it, from a phone too ([docs/beeper-server.md](docs/beeper-server.md), § 4.2).
 2. **Start**: `docker compose up -d`.
 3. **Point your reverse proxy** at `127.0.0.1:${KLATCHLY_PORT}` (`deploy/Caddyfile.example`) and add its address to
    `KLATCHLY_TRUSTED_PROXIES`.
 4. **Enroll your first passkey**: `docker compose exec klatchly /nodejs/bin/node /app/dist/cli.js enroll` prints a
    one-time code; open `https://<your host>/enroll` and enter it.
+
+Updating: `docker compose up -d --build --no-deps klatchly` updates Klatchly alone; beeper-server is upgraded as a
+separate step, with a backup and a way back ([docs/self-hosting.md](docs/self-hosting.md#updates)).
 
 Configuration reference (every variable, `compose.override.yml` examples, reverse-proxy notes):
 [docs/self-hosting.md](docs/self-hosting.md).
@@ -149,7 +161,8 @@ Extensions, but they are not a sandbox. Only build in packages whose code you ha
   strong authentication (passkeys), restrict who can reach it where you can (VPN, private network, Cloudflare Access
   or an IP allow-list in front of the reverse proxy), and watch its logs.
 - The Beeper token held by Klatchly is your account's Matrix access token: it can read every chat and send as you,
-  on every network. Treat the server, its `secrets/` directory and its data volumes accordingly.
+  on every network. Treat the server, its `secrets/` directory, its data volumes and their backups accordingly
+  (Klatchly's data volume holds the token too once beeper-server was signed in again from the app).
 - beeper-server is never published: only Klatchly reaches it, over the Compose network. Klatchly itself listens on
   `127.0.0.1` behind your reverse proxy.
 - Both containers run read-only, as an unprivileged uid of your choice, with all capabilities dropped and
@@ -178,9 +191,11 @@ end-to-end scripts run in a pinned Playwright container (`web/test/e2e/run-offli
 - Klatchly talks to Beeper only through the public
   [Beeper Desktop API](https://developers.beeper.com/desktop-api/), which Beeper describes as
   experimental and recommends for personal use only.
-- This repository does **not** contain or redistribute any Beeper software. The provided
-  Dockerfile downloads the official `beeper-server` build from Beeper's servers when **you**
-  build the image, and you use it under Beeper's own terms.
+- This repository does **not** contain or redistribute any Beeper software, and no image
+  containing it is published. The provided Dockerfile downloads the official `beeper-server`
+  build from Beeper's servers when **you** build the image (and unpacks the application it
+  carries, as the binary itself does on its first start), and you use it under Beeper's own
+  terms.
 - You use your own Beeper account and are responsible for complying with the
   [Beeper Terms of Use](https://beeper.com/terms), the [Automattic Terms of Service](https://automattic.com/tos/)
   and the terms of every chat network you connect. Your Beeper account is personal: do not

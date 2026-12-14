@@ -1,0 +1,9 @@
+{
+ "version": "1.5.0",
+ "entries": {
+  "ext/accounts/api.ts#AccountPagePath": "type AccountPagePath=`${NetworksSettingsPath}/${string}`",
+  "ext/accounts/api.ts#NetworksSettingsPath": "type NetworksSettingsPath='/settings/ext/accounts/networks'",
+  "ext/accounts/api.ts#export:AccountPagePath": "ext/accounts/api.ts#AccountPagePath",
+  "ext/accounts/api.ts#export:NetworksSettingsPath": "ext/accounts/api.ts#NetworksSettingsPath"
+ }
+}

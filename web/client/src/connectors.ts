@@ -47,6 +47,9 @@ export function useConnectorTraits(l: readonly Listed[]): void {
 /** The connector that shows this network (its key: letters only, lower case), with its mark, if any. */
 export const networkConnector = (key: string): Listed | undefined => list.find((k) => k.networks?.includes(key));
 
+/** A connector's name by its id (its own id when the build does not have it). */
+export const connectorName = (id: string): string => list.find((k) => k.id === id)?.name ?? id;
+
 /** The connector that tells this chat as its own, if any. */
 export const chatConnector = (chatID: string | undefined): ConnectorTraits | undefined => (chatID ? list.find((k) => k.owns?.(chatID)) : undefined);
 

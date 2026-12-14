@@ -77,8 +77,11 @@ export function StepUpBox({ methods, onDone, testid = 'stepup' }: { methods: rea
   return <Box methods={methods} onDone={onDone} testid={testid} />;
 }
 
-/** StepUpBox, with the line above its buttons given (StepUpPrompt: an action, not settings). */
-function Box({ methods, onDone, testid, hint }: { methods: readonly StepUpMethod[]; onDone: () => void | Promise<void>; testid: string; hint?: string }) {
+/**
+ * StepUpBox, with the line above its buttons given (StepUpPrompt: an action, not settings). In the prompt (`cancel`
+ * given) it is the dialog's whole body: the line, then one row of buttons at the end, Cancel first.
+ */
+function Box({ methods, onDone, testid, hint, cancel }: { methods: readonly StepUpMethod[]; onDone: () => void | Promise<void>; testid: string; hint?: string; cancel?: { label: string; onClick: () => void; testid: string } }) {
   const m = useCatalog(signinCatalog);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string>();
@@ -109,9 +112,8 @@ function Box({ methods, onDone, testid, hint }: { methods: readonly StepUpMethod
       setBusy(false);
     }
   };
-  return (
-    <div className="stepup" data-testid={testid}>
-      <p className="settings-hint">{methods.includes('passkey') || provider ? (hint ?? m.confirm) : m.noPasskey}</p>
+  const buttons = (
+    <>
       {methods.includes('passkey') && (
         <button type="button" className="text-btn primary" disabled={busy} data-testid={`${testid}-passkey`} onClick={() => void confirm()}>
           {m.confirmPasskey}
@@ -122,10 +124,25 @@ function Box({ methods, onDone, testid, hint }: { methods: readonly StepUpMethod
           {m.confirmOidc(provider)}
         </button>
       )}
+    </>
+  );
+  return (
+    <div className={cancel ? 'stepup stepup-in-dialog' : 'stepup'} data-testid={testid}>
+      <p className="settings-hint">{methods.includes('passkey') || provider ? (hint ?? m.confirm) : m.noPasskey}</p>
       {note && (
         <p className="settings-note" role="alert">
           {note}
         </p>
+      )}
+      {cancel ? (
+        <div className="stepup-actions">
+          <button type="button" className="text-btn" data-testid={cancel.testid} onClick={cancel.onClick}>
+            {cancel.label}
+          </button>
+          {buttons}
+        </div>
+      ) : (
+        buttons
       )}
     </div>
   );
@@ -193,10 +210,7 @@ export function StepUpPrompt({ testid = 'stepup-prompt' }: { testid?: string }) 
   return (
     <div className="stepup-backdrop" data-testid={testid} onClick={(e) => e.target === e.currentTarget && p.cancel()}>
       <div className="stepup-dialog" role="dialog" aria-modal="true">
-        <Box methods={p.methods} onDone={p.done} testid={`${testid}-box`} hint={m.confirmAction} />
-        <button type="button" className="text-btn" data-testid={`${testid}-cancel`} onClick={p.cancel}>
-          {m.cancel}
-        </button>
+        <Box methods={p.methods} onDone={p.done} testid={`${testid}-box`} hint={m.confirmAction} cancel={{ label: m.cancel, onClick: p.cancel, testid: `${testid}-cancel` }} />
       </div>
     </div>
   );

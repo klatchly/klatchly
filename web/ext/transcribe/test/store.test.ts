@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { dataPath } from '#core/sdk.js';
 import { rivaLanguage } from '../server/engine.js';
 import transcribePkg from '../server/index.js';
-import { addProvider, hasKey, MAX_PROVIDERS, provider, providers, resetStore, setModel, setServerKey, updateProvider } from '../server/store.js';
+import { addProvider, hasKey, keepTranscript, KEPT_MAX_BYTES, MAX_KEPT, MAX_PROVIDERS, provider, providers, resetStore, setKeptMaxBytes, setModel, setServerKey, transcriptCount, transcriptOf, updateProvider } from '../server/store.js';
 
 // The store by itself (store.ts): a key never follows a change of origin (host, scheme or port), the providers' cap,
 // a file that cannot be read set aside, a write that fails, the stored entries checked on reading, and the server's
@@ -127,5 +127,43 @@ test("the server's provider: the language from the environment, which some model
       else process.env[k] = saved[k];
     }
     setServerKey(undefined);
+  }
+});
+
+test('transcripts.json past the sdk default of 16 MB: read as before, never set aside, never written past its cap', () => {
+  const dir = dirname(dataPath('transcripts.json'));
+  const setAside = () => readdirSync(dir).filter((f) => f.startsWith('transcripts.json.bad-'));
+  for (const f of setAside()) rmSync(join(dir, f));
+  // A file an older version wrote (no cap then): MAX_KEPT long voice notes, about 17 MB.
+  const text = 'đây là một ghi chú thoại dài '.repeat(100); // about 3.5 KB of UTF-8
+  const legacy = Array.from({ length: MAX_KEPT }, (_, i) => [`chat\nm${i}\n0`, { text, provider: 'p-aaaaaaaa', at: i }]);
+  writeFileSync(dataPath('transcripts.json'), JSON.stringify(legacy));
+  assert.ok(statSync(dataPath('transcripts.json')).size > 16 * 1024 * 1024, 'the fixture is past the sdk default');
+  assert.ok(KEPT_MAX_BYTES >= 128 * 1024 * 1024);
+  resetStore();
+  assert.equal(transcriptCount(), MAX_KEPT, 'every transcript read');
+  assert.deepEqual(setAside(), [], 'nothing set aside');
+  keepTranscript('chat', 'new', 0, { text, provider: 'p-aaaaaaaa' });
+  resetStore();
+  assert.equal(transcriptCount(), MAX_KEPT, 'written whole and read back');
+  assert.equal(transcriptOf('chat', 'new', 0)?.text, text);
+  assert.equal(transcriptOf('chat', 'm0', 0), undefined, 'the oldest dropped past MAX_KEPT');
+
+  // A save that would go past the cap drops the oldest transcripts until it fits: never a file it would refuse.
+  setKeptMaxBytes(64 * 1024);
+  try {
+    keepTranscript('chat', 'newer', 0, { text, provider: 'p-aaaaaaaa' });
+    const size = statSync(dataPath('transcripts.json')).size;
+    assert.ok(size <= 64 * 1024, `${size} bytes`);
+    assert.ok(transcriptCount() > 1 && transcriptCount() < MAX_KEPT);
+    assert.equal(JSON.parse(readFileSync(dataPath('transcripts.json'), 'utf8')).length, transcriptCount());
+    resetStore();
+    assert.equal(transcriptOf('chat', 'newer', 0)?.text, text, 'the newest kept, read back under the cap');
+    assert.equal(transcriptOf('chat', 'new', 0)?.text, text);
+    assert.deepEqual(setAside(), []);
+  } finally {
+    setKeptMaxBytes(undefined);
+    rmSync(dataPath('transcripts.json'), { force: true });
+    resetStore();
   }
 });

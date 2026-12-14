@@ -1,7 +1,7 @@
 import { log } from './log.js';
 import { ConnectorError, type Attachment, type Message, type Page } from './connector.js';
 import type { Upstream } from './ranges.js';
-import { connectorFor, from } from './sources.js';
+import { connectorFor, connectors, from } from './sources.js';
 
 // Reading a chat on demand, for the packages' augmentations: one message, or a chat's latest page, when the user
 // acts on it (never a stream of events). Handed to augmentation modules only (ModuleContext.chats, at start), bound
@@ -9,8 +9,13 @@ import { connectorFor, from } from './sources.js';
 // of ReadMessage. The chat's connector reads (message, messages); what it says does not exist (a ConnectorError
 // 404) reads as nothing: no message, no messages. Its other errors go on, tagged with it (sources.ts from).
 
-/** What an augmentation reads of a message: its text and who wrote it, nothing else. */
+/**
+ * What an augmentation reads of a message: its text and who wrote it, its id, and what its attachments are (never
+ * where they are: no URL, no source id), nothing else.
+ */
 export interface ReadMessage {
+  /** The message's id, for readImage / readAudio on it. (2.10.0) */
+  id?: string;
   text?: string | null;
   isSender?: boolean;
   senderName?: string;
@@ -18,7 +23,31 @@ export interface ReadMessage {
   isHidden?: boolean;
   isDeleted?: boolean;
   type?: string;
+  /** Its attachments, described (at most READ_MEDIA_MAX); absent when it has none. (2.10.0) */
+  media?: ReadAttachment[];
 }
+
+/**
+ * An attachment of a message as a package reads it (2.10.0): what it is, never where (no URL, no source id). `index`
+ * is its place among the message's attachments (the `index` of readImage / readAudio); `type` its kind ('image',
+ * 'video', 'audio', 'sticker', or 'file' for anything else), with `isGif` / `isVoiceNote` when the source says so;
+ * `size` in bytes, `duration` in seconds, `width` and `height` in pixels when the source declares them.
+ */
+export interface ReadAttachment {
+  index: number;
+  type: 'image' | 'video' | 'audio' | 'sticker' | 'file';
+  mimeType?: string;
+  fileName?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+  isGif?: boolean;
+  isVoiceNote?: boolean;
+}
+
+/** Attachments described at most per message (ReadMessage.media). */
+export const READ_MEDIA_MAX = 20;
 
 export interface ChatReader {
   /** One message (null when the source no longer has it). Throws upstream errors. */
@@ -46,7 +75,21 @@ export interface ChatReader {
    * Throws upstream errors. (1.21.0)
    */
   readRange(chatID: string, range: ReadRange): Promise<ReadRangeResult>;
+  /**
+   * Messages matching a query, across every connector that is on (or only the chats in `chatIDs`, each asked of its
+   * own connector), newest first as each connector ranks them, at most `limit` (1 to SEARCH_MAX). A connector that
+   * fails is left out; throws only when all fail. Each hit names its chat. (2.2.0)
+   */
+  searchMessages(query: string, opts?: { chatIDs?: readonly string[]; limit?: number }): Promise<SearchHit[]>;
 }
+
+/** A message found by ChatReader.searchMessages: what ReadMessage carries, and its chat. (2.2.0) */
+export interface SearchHit extends ReadMessage {
+  chatID: string;
+}
+
+/** Hits at most per search (ChatReader.searchMessages). */
+export const SEARCH_MAX = 50;
 
 /** What ChatReader.readRange reads. One of `since`, `fromMessageID`, `afterOwn` sets the start. (1.21.0) */
 export interface ReadRange {
@@ -128,13 +171,58 @@ async function readCapped(open: (signal: AbortSignal) => Promise<Upstream>, ms: 
 const STRINGS = ['senderName', 'timestamp', 'type'] as const;
 const FLAGS = ['isSender', 'isHidden', 'isDeleted'] as const;
 
-/** The declared fields of a source's message, checked; anything else (attachments, ids, raw events) left out. */
+const count = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+const short = (v: unknown, max: number): string | undefined => {
+  const s = typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim() : '';
+  return s ? s.slice(0, max) : undefined;
+};
+
+/** The kind of a source's attachment: its own kind first ('img', 'video', 'audio'), else its declared type's. */
+function kindOf(a: Attachment, mime: string | undefined): ReadAttachment['type'] {
+  if (a.isSticker === true) return 'sticker';
+  const t = a.type === 'img' || a.type === 'image' ? 'image' : a.type === 'video' || a.type === 'audio' ? a.type : undefined;
+  if (t) return t;
+  if (a.type && a.type !== 'unknown' && a.type !== 'file') return 'file';
+  const top = mime?.split('/')[0];
+  return top === 'image' || top === 'video' || top === 'audio' ? top : 'file';
+}
+
+/** A source's attachment, described: its kind and declared metadata, checked; never its URL or ids. */
+export function projectAttachment(a: unknown, index: number): ReadAttachment {
+  const src = (a && typeof a === 'object' ? a : {}) as Attachment;
+  const mimeType = short(src.mimeType, 100)?.split(';')[0]?.trim().toLowerCase() || undefined;
+  const fileName = short(src.fileName, 200);
+  const size = count(src.fileSize);
+  const dims = src.size && typeof src.size === 'object' ? src.size : {};
+  const width = count(dims.width);
+  const height = count(dims.height);
+  const duration = count(src.duration);
+  return {
+    index,
+    type: kindOf(src, mimeType),
+    ...(mimeType ? { mimeType } : {}),
+    ...(fileName ? { fileName } : {}),
+    ...(size !== undefined ? { size: Math.round(size) } : {}),
+    ...(width !== undefined ? { width: Math.round(width) } : {}),
+    ...(height !== undefined ? { height: Math.round(height) } : {}),
+    ...(duration !== undefined ? { duration } : {}),
+    ...(src.isGif === true ? { isGif: true } : {}),
+    ...(src.isVoiceNote === true ? { isVoiceNote: true } : {}),
+  };
+}
+
+/**
+ * The declared fields of a source's message, checked: its id, text, author, time, flags, and its attachments
+ * described (projectAttachment); anything else (URLs, other ids, raw events) left out.
+ */
 export function project(m: unknown): ReadMessage {
   const src = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
   const out: ReadMessage = {};
+  if (typeof src.id === 'string' && src.id) out.id = src.id;
   if (typeof src.text === 'string' || src.text === null) out.text = src.text;
   for (const k of STRINGS) if (typeof src[k] === 'string') out[k] = src[k];
   for (const k of FLAGS) if (typeof src[k] === 'boolean') out[k] = src[k];
+  if (Array.isArray(src.attachments) && src.attachments.length) out.media = src.attachments.slice(0, READ_MEDIA_MAX).map(projectAttachment);
   return out;
 }
 
@@ -278,6 +366,35 @@ export function chatReader(pkg: string): ChatReader {
       const r = await sourceRange(chatID, range);
       log('chatread', 'range', { pkg, count: r.items.length, truncated: r.truncated, reached: r.reached });
       return { messages: r.items.map(project), truncated: r.truncated, reached: r.reached };
+    },
+    async searchMessages(query, opts = {}) {
+      const q = query.trim().slice(0, 200);
+      if (!q) return [];
+      const limit = Math.max(1, Math.min(SEARCH_MAX, Math.floor(opts.limit ?? 20)));
+      // Which connectors to ask: every one on, or the owners of the chats asked, each with its own chats.
+      const asked = new Map<ReturnType<typeof connectors>[number], string[] | undefined>();
+      if (opts.chatIDs) {
+        for (const id of opts.chatIDs) {
+          const source = connectorFor(id);
+          if (!source) continue;
+          asked.set(source, [...(asked.get(source) ?? []), id]);
+        }
+      } else for (const source of connectors()) asked.set(source, undefined);
+      if (!asked.size) return [];
+      const results = await Promise.allSettled(
+        [...asked].map(async ([source, ids]) => {
+          const page = await from(source, () => source.searchMessages({ query: q, limit: Math.min(limit, 20), ...(ids ? { chatIDs: ids } : {}) }));
+          return (page.items ?? []).flatMap((m): SearchHit[] => {
+            const chatID = typeof (m as { chatID?: unknown }).chatID === 'string' ? (m as { chatID: string }).chatID : undefined;
+            return chatID ? [{ ...project(m), chatID }] : [];
+          });
+        }),
+      );
+      if (results.every((r) => r.status === 'rejected')) throw (results[0] as PromiseRejectedResult).reason;
+      const hits = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+      hits.sort((a, b) => (Date.parse(b.timestamp ?? '') || 0) - (Date.parse(a.timestamp ?? '') || 0));
+      log('chatread', 'search', { pkg, count: Math.min(hits.length, limit) });
+      return hits.slice(0, limit);
     },
   };
 }

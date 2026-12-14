@@ -59,9 +59,16 @@ const { addEnrollCode, newEnrollCode } = await built('server/sessions.js');
 const { Registry } = await built('server/registry.js');
 const { packages } = await built('ext/packages.server.js');
 const { resetQuiet } = await built('server/quiet.js');
+const { resetPrefs } = await built('server/prefs.js');
+// The offline harness only: one instance runs ~20 scripts in a row from one address, each unlocking with the same
+// passkey, past the sign-in limits (30 per 5 minutes) meant for real clients. Lifted here, never in the app.
+const { knownLimiter, loginLimiter } = await built('server/webauthn.js');
+for (const l of [knownLimiter, loginLimiter]) l.allow = () => true;
 resetApp = async () => {
   rmSync(join(dir, 'quiet.json'), { force: true });
   resetQuiet();
+  rmSync(join(dir, 'prefs.json'), { force: true });
+  resetPrefs();
 };
 
 // As server/index.ts: the choices of Settings → Extensions kept in the data volume, and the browsers' socket

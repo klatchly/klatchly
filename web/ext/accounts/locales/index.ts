@@ -1,6 +1,6 @@
 import type { PackageAbout } from '#core/extension.js';
 import * as en from './en.js';
-import type { AccountsAbout, AccountsMessages } from './en.js';
+import type { AccountsAbout, AccountsMessages, AccountsPush } from './en.js';
 import * as fr from './fr.js';
 
 // The accounts package's strings: one file per language in this folder (en.ts the reference), each listed here; a language
@@ -8,6 +8,7 @@ import * as fr from './fr.js';
 export interface AccountsLocale {
   default: AccountsMessages;
   about: AccountsAbout;
+  push: AccountsPush;
 }
 const languages: Readonly<Record<string, AccountsLocale>> = { en, fr };
 
@@ -18,4 +19,6 @@ const byLang = <V>(f: (l: AccountsLocale) => V): Readonly<Record<string, V>> =>
 export const accountsCatalog = byLang((l) => l.default);
 /** Its name and description, by language (Settings → Extensions). */
 export const accountsAbout: PackageAbout = { name: byLang((l) => l.about.name), description: byLang((l) => l.about.description) };
+/** What the devices are told (the server's pushes), by language code. */
+export const accountsPush = byLang((l) => l.push);
 export type { AccountsMessages };

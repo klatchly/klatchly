@@ -143,6 +143,9 @@ export interface Outgoing {
 
 export type ChatFlag = 'isPinned' | 'isMuted' | 'isLowPriority';
 
+/** A chat flag Klatchly can keep for a network that keeps none (ConnectorShape.localFlags). (2.5.0) */
+export type LocalFlag = ChatFlag | 'isArchived';
+
 /** The answer to an upload, as the browser gets it: 200 with what it needs to send the file, or an error. */
 export type UploadOutcome = { status: number; body: Record<string, unknown> };
 
@@ -235,14 +238,19 @@ export interface SourceFeed {
 /**
  * One browser socket's live feed from a source that keeps one per browser (the Desktop API's WebSocket, with its
  * per-socket chat subscriptions). Frames go to `sink.frame` as JSON text; the core forwards only SOURCE_FRAMES
- * types. `sink.closed` when the source side ends (the core then closes the browser socket).
+ * types. `sink.closed` when the source side ends: the core opens a new one later (a backoff of 1 s doubling up to
+ * 60 s), the browser socket stays (other sources' frames go on). The browser is told `ready` by the core once every
+ * feed is ready or down (or 5 s passed); a feed's own `ready` after that reaches the browser, which reads again what
+ * may have changed. When every connector keeps a feed and all are down, the browser socket closes as before (after
+ * Klatchly 0.30.1).
  */
 export interface LiveSession {
   /** The chats whose message events this browser wants ('*': all), checked by the core (ws.ts). */
   subscribe(chatIDs: string[]): void;
   /**
-   * Keepalive, every 25 s: false when the source counts as gone (the core drops the socket). Tolerate one late answer
-   * (the Beeper connector: false after two pings in a row left unanswered): each drop costs the browser a reconnect.
+   * Keepalive, every 25 s: false when the source counts as gone (the core closes it and opens a new one later, as
+   * after `sink.closed`). Tolerate one late answer (the Beeper connector: false after two pings in a row left
+   * unanswered): each drop costs a new upstream connection and the browser's refresh.
    */
   ping(): boolean;
   close(): void;
@@ -327,6 +335,109 @@ export interface LoginQR {
   image?: string;
 }
 
+// ── Signing an account in again, or a new one (ConnectorShape.login, 2.7.0) ──
+// Modelled on the Desktop API's bridge login sessions: a session goes through steps (a form, something to show and
+// wait on, a browser sign-in Klatchly cannot do), then completes or fails. The user acts on the other side (scans a
+// QR code with the network's phone app, types a code); Klatchly only relays.
+
+/** Something an account can be (re)connected through: a network's bridge, a gateway. (2.7.0) */
+export interface LoginTarget {
+  /** Its id, given back to `start`: letters, digits, '_' and '-', at most 64 characters. */
+  id: string;
+  /** Its name as the user knows it ('Signal'). */
+  name: string;
+  /** The network it connects (a network name, for its mark), when it differs from the name. */
+  network?: string;
+  /** Where it runs (Desktop API Bridge.provider: 'cloud', 'local'…), when known. */
+  provider?: string;
+  /** The accounts it carries now (their ids). */
+  accountIDs?: string[];
+  /**
+   * Accounts it carried that its source no longer lists (lost, e.g. a bridge whose sign-in was wiped), as far as the
+   * connector remembers: an accounts page shows them as missing, to be reconnected or forgotten.
+   */
+  lostAccountIDs?: string[];
+  /**
+   * Whether a sign-in can be started from Klatchly now. False: at its limit, unavailable, or its sign-in is one
+   * Klatchly cannot show (a browser's cookies): the user signs in where the source lives.
+   */
+  available: boolean;
+  /** What the user does on the other side, by language code ('Signal → Settings → Linked devices → +'). */
+  hint?: Readonly<Record<string, string>>;
+  /** How long a displayed code lives (seconds), when known. */
+  codeLifetime?: number;
+}
+
+/** A field of a login form (Desktop API LoginInputField). */
+export interface LoginField {
+  id: string;
+  /** Suggested input type: 'text', 'password', 'email', 'tel'… */
+  type?: string;
+  label?: string;
+  placeholder?: string;
+  optional?: boolean;
+}
+
+/**
+ * What a waiting step shows: a QR code's payload (scanned with the network's app), a code to type there, emojis to
+ * compare (no picture is relayed), or nothing.
+ */
+export type LoginDisplay = { type: 'qr'; data: string } | { type: 'code'; data: string } | { type: 'emoji' } | { type: 'nothing' };
+
+/** A login session's current step. */
+export type LoginStep =
+  /** A form: `submit` its fields' values. */
+  | { type: 'user_input'; stepID: string; instructions?: string; fields: LoginField[] }
+  /** Something to show while the source waits for the other side: the connector waits by itself, `state` follows. */
+  | { type: 'display_and_wait'; stepID: string; instructions?: string; display: LoginDisplay }
+  /** A browser sign-in (cookies) Klatchly cannot do: the user signs in where the source lives. */
+  | { type: 'cookies'; stepID: string; instructions?: string }
+  | { type: 'complete'; instructions?: string };
+
+export type LoginStatus = 'waiting_for_input' | 'waiting_for_display' | 'waiting_for_cookies' | 'complete' | 'cancelled' | 'failed';
+
+/** A login session as its connector sees it now. */
+export interface LoginSession {
+  /** Its id for `state`, `submit` and `cancel` (the connector's own; at most 200 characters, no whitespace). */
+  id: string;
+  /** The target it signs in to. */
+  target: string;
+  status: LoginStatus;
+  step?: LoginStep;
+  /** The account signed in, once complete, when known. */
+  accountID?: string;
+  /**
+   * The connector lost its source mid-step (a dropped connection, a restart) and checks whether the sign-in went
+   * through: still under way (a waiting status, no step to show), it ends complete or failed. (2.8.0)
+   */
+  verifying?: boolean;
+  /** Why it failed: a machine-readable code ('expired', 'timeout'…) and the source's own words, never a secret. */
+  error?: { code: string; message?: string };
+}
+
+/**
+ * Connecting accounts from Klatchly (ConnectorShape.login, 2.7.0). The caller (an accounts page) asks the user for a
+ * recent confirmation first, limits how often, and polls `state` while a step waits (every few seconds): `start` and
+ * `submit` answer as soon as the source has a step to show, a long wait on the other side is the connector's own.
+ * One session per target at a time: starting another cancels the first. A session the caller drops is cancelled
+ * (`cancel`); the connector drops on its own those left alone (minutes).
+ */
+export interface LoginSupport {
+  /** What can be (re)connected now. */
+  targets(): Promise<LoginTarget[]>;
+  /**
+   * A session on a target. `accountID`: the account to reconnect, listed or remembered (one that is gone): reconnected
+   * in place when the source still knows it, else a new one is connected on the same target; the connector finds the
+   * target from it when `target` is absent. `flowID`: one of the source's flows (absent: its default).
+   */
+  start(req: { target?: string; accountID?: string; flowID?: string }): Promise<LoginSession>;
+  /** The session now (a ConnectorError 404 when it has none by that id). */
+  state(id: string): Promise<LoginSession>;
+  /** A form step's values, by field id. */
+  submit(id: string, stepID: string, fields: Record<string, string>): Promise<LoginSession>;
+  cancel(id: string): Promise<void>;
+}
+
 /** What the core and the 'events' augmentations may do in a source's chats, beyond the methods it has. */
 export interface ConnectorCapabilities {
   /** 'events' augmentations may send in its chats in the user's name (ChatActor.canSend / send). */
@@ -382,6 +493,22 @@ export interface ConnectorShape {
    * it has none. (1.10.0)
    */
   loginQR?(): Promise<LoginQR>;
+  /**
+   * Connecting or reconnecting its accounts from Klatchly, step by step (LoginSupport), for an accounts page. Absent:
+   * it has none (its accounts are signed in where it lives, or with `loginQR`). (2.7.0)
+   */
+  login?: LoginSupport;
+  /**
+   * The chat flags its network does not keep, which the core keeps for its chats instead (server/localflags.ts, in
+   * the data volume): the core then gives its chats these flags everywhere (lists, searches, one chat, unreadChats,
+   * its feed's chat upserts), takes them out of the chat list when archived or low priority, answers the inbox
+   * searches it cannot (an inbox's search: unreadChats filtered; with a text: its searchChats without the inbox,
+   * filtered), changes them on PATCH /api/chats/:id and /archive (its own `update` / `archive` get only the other
+   * flags), and reads its low-priority chats on "mark all read". Its chats should carry none of these flags itself.
+   * Absent: none (every flag is its own, or refused). Its per-browser live feed (openLive) is not rewritten. A
+   * client that offers the low-priority inbox for its chats declares ConnectorTraits.lowPriority too. (2.5.0)
+   */
+  localFlags?: readonly LocalFlag[];
   /** A page of the chat list, newest activity first (GET /api/chats). */
   listChats(q: ChatListQuery): Promise<Page<Chat>>;
   /** Chats by text or inbox (GET /api/chats/search). */
@@ -422,6 +549,11 @@ export interface ConnectorShape {
    * one of its own, e.g. an image reaction's media URI. Absent: refused (400). (1.25.0)
    */
   longReactionKey?(key: string): boolean;
+  /**
+   * Whether one of its chats whose capabilities list no formatting still displays Markdown (native Matrix chats):
+   * ChatInfo.formatting is then null (all of it). Absent: such chats display none. (2.2.0)
+   */
+  displaysMarkdown?(chat: Chat): boolean;
   archive?(chatID: string, archived: boolean): Promise<void>;
   /**
    * Changes chat flags (only those of capabilities.flags; isLowPriority always alone). Returns the chat and the

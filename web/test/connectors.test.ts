@@ -155,6 +155,64 @@ test('GET /api/accounts: a failing connector is left out, all failing is an erro
   assert.equal((await get(both.app, '/api/accounts')).status, 502);
 });
 
+test('one connector failing never hides the others: lists, searches and accounts flag it (unavailable), all failing is an error', async () => {
+  // Distinct queries (k=): identical reads are shared and the list's top kept a second (inflight.ts).
+  // 2026-11-27: beeper-server lost its session (401 upstream, answered 502): the merged list failed whole, Zalo with it.
+  const down = () => Object.assign(new Error('session lost'), { name: 'Down' });
+  let mainUp = false;
+  const mainPages = [pg([chat('b20', 20), chat('b18', 18)], true, 'c0'), pg([chat('b5', 5)])];
+  const { app } = two({
+    main: {
+      failure: () => ({ status: 502 }),
+      accounts: async () => (mainUp ? [{ accountID: 'fake', network: 'Fake' }] : Promise.reject(down())),
+      listChats: async (q) => (mainUp ? mainPages[q.cursor ? 1 : 0]! : Promise.reject(down())),
+      searchChats: async () => (mainUp ? pg([chat('b1', 9)]) : Promise.reject(down())),
+      searchMessages: async () => (mainUp ? { ...pg<Message>([{ id: 'm1', chatID: 'b1', timestamp: at(3) }]), chats: { b1: chat('b1', 9) } } : Promise.reject(down())),
+    },
+    other: {
+      listChats: async () => pg([chat('o:pin', 2, true), chat('o:19', 19), chat('o:1', 1)]),
+      searchChats: async () => pg([chat('o:1', 7)]),
+      searchMessages: async () => ({ ...pg<Message>([{ id: 'm2', chatID: 'o:1', timestamp: at(4) }]), chats: { 'o:1': chat('o:1', 7) } }),
+    },
+  });
+  type Listed = Page<Chat> & { unavailable?: string[] };
+  const list = (await (await get(app, '/api/chats?limit=50&k=down')).json()) as Listed;
+  assert.deepEqual(list.items.map((c) => c.id), ['o:pin', 'o:19', 'o:1']);
+  assert.deepEqual(list.unavailable, ['fake']);
+  assert.equal(list.hasMore, false, 'the other source gave its whole list: nothing more to page through');
+  const found = (await (await get(app, '/api/chats/search?query=x&k=down')).json()) as Listed;
+  assert.deepEqual([found.items.map((c) => c.id), found.unavailable], [['o:1'], ['fake']]);
+  const msgs = (await (await get(app, '/api/messages/search?query=x&k=down')).json()) as Page<Message> & { chats: Record<string, Chat>; unavailable?: string[] };
+  assert.deepEqual([msgs.items.map((m) => m.id), Object.keys(msgs.chats), msgs.unavailable], [['m2'], ['o:1'], ['fake']]);
+  assert.deepEqual(await (await get(app, '/api/accounts')).json(), [{ accountID: 'other', network: 'Fake' }]);
+  // Back: merged as before, nothing flagged.
+  mainUp = true;
+  const back = (await (await get(app, '/api/chats?limit=50&k=back')).json()) as Listed;
+  assert.deepEqual(back.items.map((c) => c.id), ['o:pin', 'b20', 'o:19', 'b18']);
+  assert.equal(back.unavailable, undefined);
+  // Failing on a later page (a cursor): that page fails (its items would be skipped for good), the browser asks it
+  // again; once the source is back, the list goes on with nothing lost or twice.
+  mainUp = false;
+  const next = `/api/chats?limit=50&cursor=${encodeURIComponent(back.oldestCursor!)}&direction=before`;
+  assert.equal((await get(app, next)).status, 502);
+  mainUp = true;
+  const ids = back.items.map((c) => c.id);
+  let p2 = (await (await get(app, next)).json()) as Listed;
+  ids.push(...p2.items.map((c) => c.id));
+  for (let i = 0; p2.hasMore && i < 5; i++) {
+    p2 = (await (await get(app, `/api/chats?limit=50&cursor=${encodeURIComponent(p2.oldestCursor!)}&direction=before`)).json()) as Listed;
+    ids.push(...p2.items.map((c) => c.id));
+  }
+  assert.deepEqual(ids, ['o:pin', 'b20', 'o:19', 'b18', 'b5', 'o:1']);
+  // The network filter on the failing one alone: its own failure (nothing else asked).
+  mainUp = false;
+  assert.equal((await get(app, '/api/chats?accountIDs=fake&k=down')).status, 502);
+  // Every source failing: an error, as before.
+  const both = two({ main: { listChats: async () => Promise.reject(down()) }, other: { listChats: async () => Promise.reject(down()), failure: () => ({ status: 504 }) } });
+  assert.equal((await get(both.app, '/api/chats?k=both')).status, 502, "the first failure, by its own connector's mapping");
+  assert.equal((await get(both.app, '/api/chats/search?query=x&k=both')).status, 200, 'searches that did not fail');
+});
+
 test("errors: answered by the connector that threw them, never another's mapping", async () => {
   // main maps every error to 404, other to 422: each answer says whose mapping was asked.
   const { app, main, other } = two({ main: { failure: () => ({ status: 404 }) }, other: { failure: () => ({ status: 422 }) } });

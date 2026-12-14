@@ -64,10 +64,9 @@ const CONVERTIBLE = /^image\/(png|jpeg|webp|avif|bmp|x-ms-bmp|tiff|x-icon|vnd\.m
 const TARGETS = ['image/png', 'image/jpeg'] as const;
 export type ConvertTarget = (typeof TARGETS)[number];
 
-/** A re-encoding to do before the plan: to `type`, in at most `maxBytes` when the network has a limit. */
+/** A re-encoding to do before the plan: a picture the network refuses as such, to a type it takes (same size). */
 export interface Conversion {
   type: ConvertTarget;
-  maxBytes?: number;
 }
 
 /** Whether `t` goes as a picture (not as a file) at some size, and the network's size limit for it. */
@@ -81,21 +80,48 @@ function asPicture(c: AttachmentCaps | null | undefined, t: string): { ok: boole
 /**
  * How to re-encode a picture before it is sent, or undefined: not a convertible picture, or taken as it is. A
  * picture whose type the network refuses (a BMP, an AVIF) or would only take as a generic file becomes a PNG (or a
- * JPEG) when the network takes that as a picture; one too large for the network becomes a JPEG within its limit
- * (redrawn smaller when it must be).
+ * JPEG) when the network takes that as a picture. One that is only too large is not converted here: making it
+ * smaller loses quality, so the composer offers it (oversizedImage), or does it when the owner chose so (Settings →
+ * General → Oversized photos).
  */
 export function imageConversion(c: AttachmentCaps | null | undefined, mime: string, size: number): Conversion | undefined {
   if (!CONVERTIBLE.test(mime)) return undefined;
   const plan = attachmentPlanFor(c, mime, size);
-  if (plan.ok && !plan.asFile) return undefined;
-  if (plan.maxSize) {
-    const jpeg = asPicture(c, 'image/jpeg');
-    return jpeg.ok ? { type: 'image/jpeg', maxBytes: jpeg.maxBytes ?? plan.maxSize } : undefined;
-  }
+  if ((plan.ok && !plan.asFile) || plan.maxSize) return undefined;
   for (const t of TARGETS) {
-    if (t === mime) continue;
-    const p = asPicture(c, t);
-    if (p.ok) return p.maxBytes ? { type: t, maxBytes: p.maxBytes } : { type: t };
+    if (t !== mime && asPicture(c, t).ok) return { type: t };
   }
   return undefined;
+}
+
+// Pictures that may have transparency: kept as a PNG when one fits, rather than flattened on white.
+const MAY_HAVE_ALPHA = /^image\/(png|webp|avif|tiff|x-icon|vnd\.microsoft\.icon)$/;
+
+/** How a picture too large for the network may be made smaller: a JPEG (or a PNG, transparency kept) within these. */
+export interface ShrinkTarget {
+  /** The network's limit for a JPEG picture. */
+  maxBytes: number;
+  /** Its limit for a PNG picture, when it takes PNG pictures and this one may have transparency. */
+  pngMaxBytes?: number;
+}
+
+/**
+ * What can be done with a picture too large for the network, or undefined (it fits, it is not a picture, or nothing
+ * can be done: the plan refuses it with the limit). `shrink`: redrawn smaller in the browser (client/src/shrink.ts),
+ * only for pictures a browser decodes and where the network takes JPEG pictures. `gif`: an animated GIF is never
+ * shrunk (it would become a still): the composer says why.
+ */
+export function oversizedImage(c: AttachmentCaps | null | undefined, mime: string, size: number): { shrink: ShrinkTarget } | { gif: true } | undefined {
+  const plan = attachmentPlanFor(c, mime, size);
+  if (plan.ok || !plan.maxSize) return undefined;
+  if (mime === 'image/gif') return { gif: true };
+  if (!CONVERTIBLE.test(mime)) return undefined;
+  const jpeg = asPicture(c, 'image/jpeg');
+  if (!jpeg.ok) return undefined;
+  const target: ShrinkTarget = { maxBytes: jpeg.maxBytes ?? plan.maxSize };
+  if (MAY_HAVE_ALPHA.test(mime)) {
+    const png = asPicture(c, 'image/png');
+    if (png.ok) target.pngMaxBytes = png.maxBytes ?? plan.maxSize;
+  }
+  return { shrink: target };
 }

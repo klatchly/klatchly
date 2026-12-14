@@ -91,14 +91,14 @@ async function desktop(page) {
     check((await page.textContent('[data-testid=settings-pkg-writing] .space-group')) === 'Aide à l’écriture', "a package's pages under its name (Aide à l’écriture → Langues de traduction)");
     check((await page.textContent('[data-testid=settings-pkg-llm] .space-group')) === 'Modèles de langage', 'llm: its two pages under its name');
   } else console.log('     (writing off: no package page listed)');
-  // Général: Langue, Notifications, Session, then Connexion (its own chunk, last) as rows, control beside the text, a
+  // Général: Langue, Notifications, Session, Photos trop volumineuses (Envoi), then Connexion (its own chunk, last) as rows, control beside the text, a
   // line between rows. Lecture discrète has its own page since 0.18.4: nothing of it here.
   await page.waitForSelector('.pane-chat [data-testid=settings-signin]', { timeout: 15000 });
   const g = await rows(page);
-  check(g.map((r) => r.block).join() === 'language,notifications,account,signin', `Général: its rows (${g.map((r) => r.block)})`);
+  check(g.map((r) => r.block).join() === 'language,notifications,account,photos,signin', `Général: its rows (${g.map((r) => r.block)})`);
   check(g.every((r) => r.beside), 'desktop: each control right of its label');
   check(g.every((r) => r.card && r.lineOk), 'desktop: rows in cards, a thin line between the rows of a card');
-  check((await page.$$eval('.pane-chat .set-group-title', (h) => h.length)) === 2, 'desktop: Général in two groups (this device, security)');
+  check((await page.$$eval('.pane-chat .set-group-title', (h) => h.length)) === 3, 'desktop: Général in three groups (this device, sending, security)');
   check(!(await page.$('.pane-chat [data-testid=reading-accounts]')), 'desktop: no discreet reading on Général');
   const box = await content(page);
   check(box.width <= 920 && Math.abs(box.left - (box.pane - box.left - box.width)) <= 2, `desktop: the page centred in the pane, at most 920 px wide (${JSON.stringify(box)})`);
@@ -377,7 +377,7 @@ async function phone({ page, cdp }) {
   check(await page.isVisible('[data-testid=settings-back]'), 'phone: Back in its header');
   await page.waitForSelector('.pane-chat [data-testid=settings-signin]', { timeout: 15000 });
   const pr = await rows(page);
-  check(pr.length === 4 && pr.every((r) => r.under && !r.beside), `phone: the rows stacked, control under its label (${pr.length})`);
+  check(pr.length === 5 && pr.every((r) => r.under && !r.beside), `phone: the rows stacked, control under its label (${pr.length})`);
   check(await page.evaluate(() => document.querySelector('.pane-chat .settings-body').scrollWidth <= innerWidth + 1), 'phone: no horizontal scroll on the page');
   await shot(page, 'settings-phone-page');
   await page.tap('[data-testid=settings-back]');

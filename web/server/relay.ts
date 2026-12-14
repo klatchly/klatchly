@@ -13,7 +13,8 @@ import { sharedRead } from './inflight.js';
 
 // Allowlisted relay. Each route is validated here, then maps to exactly one method of the connector that owns
 // the chat (sources.ts; Beeper: one Desktop API call); nothing is passed through generically. Lists and searches
-// ask every connector in play and merge their pages by time (merge.ts).
+// ask every connector in play and merge their pages by time (merge.ts); one that fails is left out, named in the
+// page's `unavailable` (listPage).
 
 export const MAX_TEXT = 20_000;
 
@@ -133,11 +134,33 @@ function asked(accounts: string[] | undefined, only?: ConnectorModule): Asked[] 
 
 const accountsOf = (a: Asked) => (a.accountIDs ? { accountIDs: a.accountIDs } : {});
 
+// A source failing in merged lists, logged once a minute at most (with how many failures meanwhile): a long outage
+// read by every refresh and retry would otherwise fill the log.
+const LIST_FAILURE_LOG_MS = 60_000;
+const listFailures = new Map<string, { at: number; n: number }>();
+
+function noteListFailure(route: string, id: string, status: number, now = Date.now()): void {
+  const f = listFailures.get(id);
+  if (f && now - f.at < LIST_FAILURE_LOG_MS) {
+    f.n++;
+    return;
+  }
+  log('upstream', 'list source failed', { route, id, status, ...(f?.n ? { since: f.n } : {}) });
+  listFailures.set(id, { at: now, n: 0 });
+}
+
+/** A merged list's page, with the connectors that could not answer it (their ids; absent when every one did). */
+export type ListPage<T> = Page<T> & { unavailable?: string[] };
+
 /**
- * One page of a list over the connectors asked: a single one's own page (its cursors untouched), or their pages
- * merged by time (merge.ts) with a merged cursor. Null: a cursor that is not one of this list's.
+ * One page of a list over the connectors asked: a single one's own page (its cursors untouched; its failure is the
+ * list's), or their pages merged by time (merge.ts) with a merged cursor. On the list's first page, a connector that
+ * fails is left out of the page and of the cursor (the list goes on without it; its chats come back on the next read
+ * of the top) and named in `unavailable`: one source down (Beeper's session lost, 2026-11-27) never hides the others.
+ * On a later page (a cursor), any failure fails that page, so no source's items are skipped. All failing: the first
+ * failure. Null: a cursor that is not one of this list's.
  */
-async function listPage<T, P extends Page<T>>(q: Query, list: Asked[], call: (a: Asked, q: Query) => Promise<P>, item: (x: T) => MergeItem): Promise<{ page: Page<T>; pages: P[]; single: boolean } | null> {
+async function listPage<T, P extends Page<T>>(q: Query, list: Asked[], call: (a: Asked, q: Query) => Promise<P>, item: (x: T) => MergeItem, route: string): Promise<{ page: ListPage<T>; pages: P[]; single: boolean } | null> {
   if (!list.length) return { page: { items: [], hasMore: false, oldestCursor: null, newestCursor: null }, pages: [], single: true };
   if (list.length === 1) {
     // Its page as it gave it (its other fields too).
@@ -148,13 +171,31 @@ async function listPage<T, P extends Page<T>>(q: Query, list: Asked[], call: (a:
   const ids = list.map((a) => a.source.id);
   const state = q.cursor ? decodeState(q.cursor, ids) : firstState(ids);
   if (!state) return null;
-  const live = list.filter((a) => state.sources[a.source.id]);
-  const pages = await Promise.all(
-    live.map((a) => {
+  const inPlay = list.filter((a) => state.sources[a.source.id]);
+  const got = await Promise.allSettled(
+    inPlay.map((a) => {
       const at = state.sources[a.source.id]!;
       return from(a.source, () => call(a, { ...(q.limit ? { limit: q.limit } : {}), ...(at.cursor ? { cursor: at.cursor, direction: 'before' as const } : {}) }));
     }),
   );
+  const live: Asked[] = [];
+  const pages: P[] = [];
+  const unavailable: string[] = [];
+  got.forEach((r, i) => {
+    const a = inPlay[i]!;
+    if (r.status === 'fulfilled') {
+      live.push(a);
+      pages.push(r.value);
+    } else {
+      unavailable.push(a.source.id);
+      noteListFailure(route, a.source.id, failureOf(r.reason, a.source).status);
+    }
+  });
+  const bad = got.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  // Further down the list (a cursor), a page without a source would lose its items for good: the cursor goes on
+  // from what was shown, and merging that source's items later would put them out of order. That page fails
+  // instead; the browser asks it again (its query retries, the list's end asks once more), nothing is lost.
+  if (bad && (!live.length || q.cursor)) throw bad.reason;
   const { items, next } = mergePages(
     live.map((a, i) => ({ id: a.source.id, page: pages[i]!, again: state.sources[a.source.id]!.again })),
     state,
@@ -167,7 +208,8 @@ async function listPage<T, P extends Page<T>>(q: Query, list: Asked[], call: (a:
     log('relay', 'merged cursor too long', { length: cursor.length });
     cursor = null;
   }
-  return { page: { items, hasMore: !!cursor, oldestCursor: cursor, newestCursor: pages[0]?.newestCursor ?? null }, pages, single: false };
+  const page: ListPage<T> = { items, hasMore: !!cursor, oldestCursor: cursor, newestCursor: pages[0]?.newestCursor ?? null, ...(unavailable.length ? { unavailable } : {}) };
+  return { page, pages, single: false };
 }
 
 const chatItem = (x: Chat): MergeItem => ({ at: ms(x.lastActivity), pinned: !!x.isPinned });
@@ -180,7 +222,7 @@ relay.get('/chats', async (c) => {
   const accounts = accountIDs(c);
   if (!q || accounts === null) return badRequest(c);
   try {
-    const r = await shared(c, () => listPage(q, asked(accounts), (a, sub) => a.source.listChats({ ...sub, ...accountsOf(a) }), chatItem), q.cursor ? 0 : LIST_TOP_TTL);
+    const r = await shared(c, () => listPage(q, asked(accounts), (a, sub) => a.source.listChats({ ...sub, ...accountsOf(a) }), chatItem, '/chats'), q.cursor ? 0 : LIST_TOP_TTL);
     return r ? c.json(r.page) : badRequest(c);
   } catch (e) {
     return fail(c, e, '/chats');
@@ -216,6 +258,7 @@ relay.get('/chats/search', async (c) => {
           ...accountsOf(a),
         }),
       foundChat,
+      '/chats/search',
     ));
     return r ? c.json(r.page) : badRequest(c);
   } catch (e) {
@@ -238,6 +281,7 @@ relay.get('/messages/search', async (c) => {
       asked(accounts, only),
       (a, sub) => a.source.searchMessages({ ...sub, query, limit: 20, ...(chatID ? { chatIDs: [chatID] } : {}), ...accountsOf(a) }),
       messageItem,
+      '/messages/search',
     ));
     if (!r) return badRequest(c);
     return c.json(r.single ? r.page : { ...r.page, chats: Object.assign({}, ...r.pages.map((p) => p.chats ?? {})) });

@@ -17,7 +17,7 @@ build its image, under Beeper's terms. Nothing from Beeper is redistributed here
 | A domain name and HTTPS | Passkeys need a secure origin: a public `https://` address served by a reverse proxy (Caddy, nginx…) or Cloudflare Tunnel. For a local test only, `http://localhost` works. |
 | A Beeper account | And another device already signed in to it (Beeper Desktop or mobile) to verify the server's device, or the account's recovery key. |
 | An otherwise unused uid/gid | Both containers run as `KLATCHLY_UID:KLATCHLY_GID` (default `10001`) and own their volumes and secret files. |
-| `python3` on the host | Only for the sign-in step of beeper-server (the token is extracted without being printed). |
+| `python3` on the host | Only for `scripts/beeper-signin.sh`, the sign-in of beeper-server (it reads the resolved Compose configuration). It uses `sudo` for every write in the token's directory (and to give the file to `KLATCHLY_UID`), unless you run it as root, or as that uid with write access to the directory. |
 | A passkey authenticator | A phone, a password manager or a security key, on the devices you will use Klatchly from. |
 
 ## Files
@@ -26,11 +26,12 @@ Everything sits at the root of the repository, next to `compose.yml`:
 
 | File | Committed | What it is |
 |---|---|---|
-| `compose.yml` | yes | The two services, beeper-server and Klatchly, with their hardening (read-only root, all capabilities dropped, `no-new-privileges`, memory and pid limits, no published port for beeper-server, Klatchly published on `127.0.0.1` only). The only writable places are the data volumes, `/tmp`, and beeper-server's cache volume, where the official binary unpacks its own application on first start ([beeper-server.md](beeper-server.md), § 2). It reads every instance value from variables. Do not edit it: upgrades replace it. |
+| `compose.yml` | yes | The two services, beeper-server and Klatchly, with their hardening (read-only root, all capabilities dropped, `no-new-privileges`, memory and pid limits, no published port for beeper-server, Klatchly published on `127.0.0.1` only). The only writable places are the data volumes and `/tmp` (beeper-server's application is unpacked into its image at build time: [beeper-server.md](beeper-server.md), § 2). It reads every instance value from variables. Do not edit it: upgrades replace it. |
 | `.env` | no | Your values. Start from `.env.example`. |
 | `compose.override.yml` | no | Optional. Anything specific to your host: extra networks, extra services, extra secrets, packages from another folder. Docker Compose reads it automatically and merges it over `compose.yml`. |
 | `secrets/` | no | One file per secret, mode 0400, owned by `KLATCHLY_UID`. Never put a secret value in `.env`. |
 | `deploy/Caddyfile.example` | yes | A reverse-proxy example for Caddy on the host. |
+| `scripts/beeper-signin.sh` | yes | Signs beeper-server in to your Beeper account and writes the token file ([First run](#first-run), step 4). |
 
 ```sh
 cp .env.example .env            # then edit it (below)
@@ -48,7 +49,7 @@ Required:
 |---|---|---|
 | `KLATCHLY_ORIGIN` | `https://klatchly.example.com` | The exact public address (scheme, host, optional port; no path). Cookies, WebAuthn, origin checks and notification links rely on it, never on `Host` or `X-Forwarded-*`. |
 | `KLATCHLY_RP_ID` | `klatchly.example.com` | The WebAuthn relying-party ID: the origin's host or a parent domain. A passkey made for one RP ID does not work for another. |
-| `BEEPER_TOKEN_PATH` | `./secrets/beeper-token` | The Beeper token file ([beeper-server.md](beeper-server.md)), mounted at `/run/secrets/beeper_token`. |
+| `BEEPER_TOKEN_PATH` | `./secrets/beeper-token` | The Beeper token file, written by `scripts/beeper-signin.sh` ([First run](#first-run)), mounted at `/run/secrets/beeper_token`. |
 
 Optional:
 
@@ -57,6 +58,8 @@ Optional:
 | `KLATCHLY_ALT_ORIGINS` | empty | Other origins still served, comma-separated (an old address after a move). Each is its own RP ID (its host): a passkey made on one address only works there. Notifications and links use `KLATCHLY_ORIGIN`. |
 | `COMPOSE_PROJECT_NAME` | `klatchly` | Compose project name, the prefix of the volumes (`<project>_klatchly-data`…) and of the default network. |
 | `KLATCHLY_TZ` | `UTC` | Time zone of both containers. |
+| `KLATCHLY_BEEPER_INAPP_SETUP` | on | `0` turns off signing beeper-server in again and verifying it from Settings → Beeper ([beeper-server.md](beeper-server.md), § 4.2): the page then only shows the state, and a signed-out beeper-server is fixed from the terminal. |
+| `BEEPER_VERSION`, `BEEPER_SHA256` | unset | Which official beeper-server build the image is built from. Unset: Beeper's current stable build, named by its update feed and checked against the SHA-512 the feed publishes; each build takes the newest. Both set: exactly that build, checked against that SHA-256 (reproducible). The two values that pin a build are in the image: `docker run --rm --entrypoint cat beeper-server:latest /opt/beeper/BUILD` ([beeper-server.md](beeper-server.md), § 2). The beeper-server image tag follows `BEEPER_VERSION` (`latest` when unset). |
 | `KLATCHLY_UID`, `KLATCHLY_GID` | `10001` | The uid/gid both containers run as, which owns their volumes. Pick an otherwise unused uid. They are also build arguments: rebuild after a change, and give the secret files to that uid. |
 | `KLATCHLY_PORT` | `8080` | Host port of Klatchly, always on `127.0.0.1`. |
 | `KLATCHLY_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Proxies (CIDR) whose client-IP header is believed. A proxy on the host reaches the container from the Compose network's gateway, not from 127.0.0.1: add it (`docker network inspect <project>_default --format '{{json .IPAM.Config}}'`). |
@@ -174,18 +177,36 @@ services:
 
 ## First run
 
+What you need at hand: this repository checked out on the server, a Beeper account and its e-mail inbox, and another
+device already signed in to that account (Beeper Desktop or the mobile app) to verify the server's device; without
+one, the account's recovery key.
+
 1. **Configure.** `cp .env.example .env`, then set at least `KLATCHLY_ORIGIN`, `KLATCHLY_RP_ID` and `KLATCHLY_PORT`, and pick
    `KLATCHLY_UID` / `KLATCHLY_GID`. `docker compose config` must succeed.
-2. **Build the images.** `docker compose build` (beeper-server downloads Beeper's archive and checks its sha256;
-   Klatchly compiles the app with the packages of `KLATCHLY_PACKAGES`). A few minutes the first time.
-3. **Sign in beeper-server.** Start it alone (`docker compose up -d beeper-server`; on this first start the binary
-   unpacks its application into the `beeper-cache` volume, about ten seconds, then reuses it), sign it in to your Beeper
-   account, verify its device and write the token file without ever printing it: [beeper-server.md](beeper-server.md),
-   § 3 to § 6. Until it is signed in, never publish its port (anyone reaching it could sign it in to their account).
-4. **Start Klatchly.** `docker compose up -d klatchly`, then `docker compose logs klatchly | tail -n 20`: the
+2. **Build the images.** `docker compose build`. beeper-server's build downloads Beeper's official archive from
+   Beeper's servers, checks it (against the SHA-512 of Beeper's update feed, or your `BEEPER_SHA256`) and records what
+   it took in the image's `/opt/beeper/BUILD` (see `BEEPER_VERSION` above); Klatchly compiles the app with the packages
+   of `KLATCHLY_PACKAGES`. A few minutes the first time.
+3. **Start beeper-server alone.** `docker compose up -d beeper-server`, then `docker compose ps beeper-server` until it
+   says `healthy` (a few seconds). Do not publish its port: until it is signed in, anyone who reaches it could sign it in
+   to *their* account. The next step reaches it over the Compose network only.
+4. **Sign it in to your Beeper account.** In a terminal, from this directory:
+   ```sh
+   scripts/beeper-signin.sh
+   ```
+   It checks that beeper-server is running, unpublished and waiting for a sign-in, then asks for the e-mail address of
+   your Beeper account; Beeper e-mails you a code; type it (it is not shown). The token is written to
+   `BEEPER_TOKEN_PATH`, mode 0400, owned by `KLATCHLY_UID` (through `sudo` unless you are root, or that uid with write access to its directory), and never printed:
+   you see your user id, the new device id and the setup state. An existing token file is only replaced if you
+   confirm. If it fails, nothing is written and the message says what to do (the list:
+   [beeper-server.md](beeper-server.md), § 4). No account yet? Create it in the official Beeper app first.
+5. **Verify beeper-server's device.** Until then it cannot decrypt your messages. From your other device, accept the
+   verification and compare the emojis, or use the recovery key: [beeper-server.md](beeper-server.md), § 5. Wait for
+   the state `ready` (the first sync can take several minutes with many chats).
+6. **Start Klatchly.** `docker compose up -d klatchly`, then `docker compose logs klatchly | tail -n 20`: the
    packages it announces, no token error. `curl -fsS http://127.0.0.1:$KLATCHLY_PORT/healthz` answers `ok`.
-5. **Set up the reverse proxy** ([Reverse proxy](#reverse-proxy)) so that `KLATCHLY_ORIGIN` reaches Klatchly over HTTPS.
-6. **Enroll your first passkey** ([Passkeys](#passkeys)).
+7. **Set up the reverse proxy** ([Reverse proxy](#reverse-proxy)) so that `KLATCHLY_ORIGIN` reaches Klatchly over HTTPS.
+8. **Enroll your first passkey** ([Passkeys](#passkeys)).
 
 Local test without a proxy (the origin must be the browser's address):
 `KLATCHLY_ORIGIN=http://localhost:8080 KLATCHLY_RP_ID=localhost docker compose up -d` (a variable set in your shell wins over
@@ -509,12 +530,16 @@ TLS ends at Cloudflare, and `cloudflared` forwards plain HTTP to the local port.
 ## Updates
 
 **Klatchly** (both services' configuration and Klatchly's code): fetch the new version of this repository (pull, or check
-out the release tag you want), read its release notes, then rebuild and restart:
+out the release tag you want), read its release notes, then rebuild and restart Klatchly **alone**:
 
 ```sh
-docker compose config >/dev/null && docker compose up -d --build klatchly
+docker compose config >/dev/null && docker compose up -d --build --no-deps klatchly
 docker compose logs klatchly | tail -n 20
 ```
+
+`--no-deps` matters: without it, `--build` also rebuilds and recreates beeper-server (a dependency of klatchly), which
+with `BEEPER_VERSION` unset means upgrading it to Beeper's newest build, with no backup and no image kept to roll back
+to. beeper-server is upgraded as its own step, below.
 
 The installed app updates by itself (its service worker). Since 0.24.0, the worker fetches the new version's private
 code ahead while the device is signed in; a device that opens the app offline right after an update whose code it could
@@ -523,7 +548,7 @@ not fetch yet says to connect once, then reloads by itself when the network is b
 `compose.yml` and `.env.example` may gain variables: compare `.env.example` with your `.env`. Your `.env`,
 `compose.override.yml` and `secrets/` are never touched by an update. The `klatchly` image tag in `compose.yml` is the
 project's version; the previous image stays until you remove it, to roll back (check out the previous version, then
-`docker compose up -d klatchly`).
+`docker compose up -d --no-deps klatchly`).
 
 ### Upgrading from beep (0.25.x and older)
 
@@ -553,10 +578,23 @@ Keep the old volume until the new install has run for a while, then `docker volu
 the old `beep` source is read as `klatchly`. If your Hermes posts to Klatchly with a platform plugin, its name is
 yours to choose: Klatchly only checks the inbound key.
 
-**beeper-server**: a new Beeper Server version means a new `BEEPER_VERSION` and checksum in `server/Dockerfile` and a
-new tag in `compose.yml` (done by a Klatchly release, or by you): [beeper-server.md](beeper-server.md), § 9. Back up its
-volume before restarting it. The new version unpacks itself into the `klatchly_beeper-cache` volume on its first start
-(about ten seconds); the old version's copy stays there until you delete that volume (§ 9 of the same page).
+**beeper-server** (its own step, when you choose to): with `BEEPER_VERSION` unset, `docker compose build beeper-server`
+takes Beeper's newest stable build and replaces the `beeper-server:latest` tag; with a pinned build, change
+`BEEPER_VERSION` and `BEEPER_SHA256` in `.env` (the new version gets its own tag, the old one keeps its). Keep the
+running image to roll back, back up the volume, then restart beeper-server alone:
+
+```sh
+docker tag beeper-server:latest beeper-server:previous   # unset BEEPER_VERSION: keep the running build
+docker compose build beeper-server
+docker compose stop klatchly beeper-server               # then back up the beeper-data volume (beeper-server.md § 8)
+docker compose up -d --no-deps beeper-server && docker compose up -d --no-deps klatchly
+```
+
+Rolling back: `docker tag beeper-server:previous beeper-server:latest` (pinned: put the old `BEEPER_VERSION` and
+`BEEPER_SHA256` back in `.env`), then `docker compose up -d --no-deps beeper-server`. If the new version migrated its
+databases, restore the backup into the volume first. Details: [beeper-server.md](beeper-server.md), § 9. From Klatchly 0.28.0 or
+older, the `klatchly_beeper-cache` volume is no longer used: remove it once the new image runs
+(`docker volume rm klatchly_beeper-cache`).
 
 **Base images**: they are pinned by digest in the Dockerfiles, so `docker compose build --pull` does not move them; a
 Klatchly release updates them (or update the digests yourself and rebuild).
@@ -602,11 +640,8 @@ What to back up, all of it secret:
 | What | Where | How |
 |---|---|---|
 | beeper-server's data (Beeper session, end-to-end encryption keys) | volume `klatchly_beeper-data` | A cold `tar` with the beeper-server image: [beeper-server.md](beeper-server.md), § 8. Never run two copies at once. |
-| Klatchly's data (`state.json`: passkeys, hashed sessions and enrollment codes; settings; packages' files) | volume `klatchly_klatchly-data` | The same way, with Klatchly stopped (below). |
+| Klatchly's data (`state.json`: passkeys, hashed sessions and enrollment codes; settings; packages' files; **the Beeper token** when beeper-server was signed in again from Klatchly, `beeper-token.json`) | volume `klatchly_klatchly-data` | The same way, with Klatchly stopped (below). Its backups hold the account's access token: keep them as secret as `secrets/`. |
 | Your configuration | `.env`, `compose.override.yml`, `secrets/`, the reverse-proxy configuration | Copy them: they are in no repository. |
-
-Not `klatchly_beeper-cache`: it only holds the application beeper-server unpacks from its own binary, and is rebuilt on
-the next start if lost.
 
 For Klatchly's volume (`BACKUPS`: a directory of your choice, root-only):
 
@@ -626,7 +661,8 @@ stay unreadable.
 | Symptom | Lead |
 |---|---|
 | `docker compose` stops at once: "set KLATCHLY_ORIGIN in .env" | `.env` is missing or incomplete; `docker compose config` shows what is resolved. |
-| Klatchly restarts: "token file missing or empty (KLATCHLY_TOKEN_FILE)" | The token file is missing, empty or unreadable by `KLATCHLY_UID`: [beeper-server.md](beeper-server.md), § 6. |
+| Klatchly restarts: "token file missing or empty (KLATCHLY_TOKEN_FILE), and the in-app sign-in is off" | No token at all and `KLATCHLY_BEEPER_INAPP_SETUP=0`: [beeper-server.md](beeper-server.md), § 6. (With the in-app sign-in on, Klatchly starts without a token and Settings → Beeper signs beeper-server in; Compose still needs the file to exist: an empty one is fine, [beeper-server.md](beeper-server.md) § 6.) |
+| A banner "Beeper is signed out" over the chats | beeper-server lost its session: Settings → Beeper signs it in again and verifies it ([beeper-server.md](beeper-server.md), § 4.2). |
 | Klatchly starts but the lists stay empty, or 401 from beeper-server | beeper-server is not `ready` yet, or its token changed: [beeper-server.md](beeper-server.md), § 5 and § 10. |
 | The passkey prompt fails, or origin errors | `KLATCHLY_ORIGIN` is not exactly the address in the browser (scheme, host, port), or `KLATCHLY_RP_ID` is not its host or a parent domain. A passkey made for another RP ID does not work. |
 | Signed out at once on a local `http://` test | Use `localhost` (a secure context), not an IP address or another name; in production use `https://`. |

@@ -1,6 +1,7 @@
 import type { Account, Chat, Contact, Message, NewChatCaps, Page, Preview, UploadResult } from './types';
 import type { ExtensionsReply } from '../../server/extension';
 import type { QuietRule, QuietRules } from '../../server/quiethours';
+import type { Prefs } from '../../server/prefkeys';
 
 /** One messaging account and its discreet reading (GET /api/reading, server/reading.ts ReadingAccount). */
 export interface ReadingAccount {
@@ -21,6 +22,7 @@ export type QuietReply = QuietRules & {
   list: { accountID: string; network?: string; name?: string; source: string }[];
 };
 import { learnNames, setNameFetcher } from './names';
+import { noteUnavailable } from './sourcestate';
 import { connectorMediaQuery, isConnectorMedia } from './connectors';
 
 // The chat's "Media, links and files" page (server/chatmedia.ts) and forwarding (server/forward.ts).
@@ -100,25 +102,39 @@ export function upload(file: File, onProgress: (fraction: number) => void, chatI
 /** Repeated accountIDs params (network filter), appended to a query string built by qs(). */
 const accountQS = (ids?: readonly string[]) => (ids?.length ? ids.map((a) => `&accountIDs=${encodeURIComponent(a)}`).join('') : '');
 
+/** A merged read's first page (not the whole chat list's): the sources it names as missing join the notice. */
+const noted =
+  (cursor?: string) =>
+  <P extends { unavailable?: string[] }>(p: P): P => {
+    if (!cursor) noteUnavailable(p.unavailable, false);
+    return p;
+  };
+
 export const api = {
   ...authApi,
   logout: () => request<{ ok: true }>('POST', '/auth/logout'),
-  /** The chat list; `accountIDs`: only those accounts' chats (the network filter, applied by the server). */
+  /**
+   * The chat list; `accountIDs`: only those accounts' chats (the network filter, applied by the server). The whole
+   * list's top says which sources could not answer (sourcestate.ts: the notice above the list).
+   */
   chats: (cursor?: string, accountIDs?: readonly string[]) =>
-    request<Page<Chat>>('GET', `/chats${qs({ cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`),
+    request<Page<Chat>>('GET', `/chats${qs({ cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`).then((p) => {
+      if (!cursor) noteUnavailable(p.unavailable, !accountIDs?.length);
+      return p;
+    }),
   chat: (id: string, allParticipants?: boolean) => request<Chat>('GET', `/chats/${enc(id)}${allParticipants ? '?participants=all' : ''}`),
   accounts: () => request<Account[]>('GET', '/accounts'),
   searchChats: (query: string, accountIDs?: string[]) =>
-    request<Page<Chat>>('GET', `/chats/search${qs({ query, limit: 20 })}${accountQS(accountIDs)}`),
+    request<Page<Chat>>('GET', `/chats/search${qs({ query, limit: 20 })}${accountQS(accountIDs)}`).then(noted()),
   archivedChats: (cursor?: string, accountIDs?: readonly string[]) =>
-    request<Page<Chat>>('GET', `/chats/search${qs({ inbox: 'archive', cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`),
+    request<Page<Chat>>('GET', `/chats/search${qs({ inbox: 'archive', cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`).then(noted(cursor)),
   lowPriorityChats: (cursor?: string, accountIDs?: readonly string[]) =>
-    request<Page<Chat>>('GET', `/chats/search${qs({ inbox: 'low-priority', cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`),
+    request<Page<Chat>>('GET', `/chats/search${qs({ inbox: 'low-priority', cursor, direction: cursor ? 'before' : undefined, limit: 50 })}${accountQS(accountIDs)}`).then(noted(cursor)),
   searchMessages: (query: string, cursor?: string, accountIDs?: string[]) =>
     request<Page<Message> & { chats: Record<string, Chat> }>(
       'GET',
       `/messages/search${qs({ query, cursor, direction: cursor ? 'before' : undefined })}${accountQS(accountIDs)}`,
-    ),
+    ).then(noted(cursor)),
   archive: (id: string, archived: boolean) => request<{ ok: true }>('POST', `/chats/${enc(id)}/archive`, { archived }),
   patchChat: (id: string, patch: { isPinned?: boolean; isMuted?: boolean } | { isLowPriority: boolean }) => request<Chat>('PATCH', `/chats/${enc(id)}`, patch),
   messages: (id: string, cursor?: string) =>
@@ -155,6 +171,9 @@ export const api = {
   setChatQuiet: (chatID: string, rule: QuietRule | false | null) => request<QuietReply>('PUT', `/quiet/chat/${enc(chatID)}`, { rule }),
   resetChatQuiet: () => request<QuietReply>('DELETE', '/quiet/chats'),
   releaseQuiet: () => request<QuietReply>('POST', '/quiet/release'),
+  /** The owner's preferences that follow them on every device (server/prefs.ts). */
+  prefs: () => request<Prefs>('GET', '/prefs'),
+  setPrefs: (change: Prefs) => request<Prefs>('PUT', '/prefs', change),
   extensions: () => request<ExtensionsReply>('GET', '/extensions'),
   newChatCaps: (accountID: string) => request<NewChatCaps>('GET', `/accounts/${enc(accountID)}/new-chat`),
   contacts: (accountID: string, query: string) => request<{ items: Contact[] }>('GET', `/accounts/${enc(accountID)}/contacts${qs({ query })}`),

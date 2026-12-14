@@ -7,7 +7,7 @@
 // was scrolled to beyond it is kept.
 
 import type { QueryClient } from '@tanstack/query-core';
-import { mergeListHead, mergeNewest, type NewestMessage, type NewestPage } from './newest.js';
+import { keepUnavailable, mergeListHead, mergeNewest, type NewestMessage, type NewestPage } from './newest.js';
 import { refetchedOnReconnect } from './refreshpolicy.js';
 
 /** The chat list, and the network filter's lists under it (cache.ts keys.chats, keys.chatsFor). */
@@ -18,13 +18,17 @@ export const LOWPRI_KEY = ['chats-lowpri'] as const;
 export const messagesKey = (id: string) => ['messages', id] as const;
 
 export type ListChat = { id: string; isPinned?: boolean; lastActivity?: string };
-type ListData = { pages: NewestPage<ListChat>[]; pageParams: unknown[] };
+/** A list page, with the sources that could not answer it (relay.ts listPage). */
+type ListPage = NewestPage<ListChat> & { unavailable?: string[] };
+type ListData = { pages: ListPage[]; pageParams: unknown[] };
 type MessageData = { pages: NewestPage<NewestMessage>[]; pageParams: unknown[] };
 
 /** How the refreshes read the server (cache.ts: the API). */
 export interface RefreshApi {
   /** One page of a cached chat list (its query key: CHATS_KEY or LOWPRI_KEY, then the filter's accounts). */
-  listPage(key: readonly unknown[], cursor: string | undefined): Promise<NewestPage<ListChat>>;
+  listPage(key: readonly unknown[], cursor: string | undefined): Promise<ListPage>;
+  /** A chat's source (connectors.ts): the cached chats of a source that could not answer stay (newest.ts keepUnavailable). */
+  sourceOf?: (chatID: string) => string | undefined;
   /** A conversation's newest page. */
   newestMessages(chatID: string): Promise<NewestPage<NewestMessage>>;
   /** What the cached copy of a message keeps when a fresh one replaces it. */
@@ -97,7 +101,7 @@ export async function refreshLists(qc: QueryClient, api: RefreshApi, pages: numb
 
 async function refreshHead(qc: QueryClient, api: RefreshApi, key: readonly unknown[], pages: number): Promise<void> {
   try {
-    const got: NewestPage<ListChat>[] = [];
+    const got: ListPage[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < pages; i++) {
       const p = await api.listPage(key, cursor);
@@ -107,13 +111,32 @@ async function refreshHead(qc: QueryClient, api: RefreshApi, key: readonly unkno
     }
     const last = got[got.length - 1];
     if (!last) return;
-    const top: NewestPage<ListChat> = { ...last, items: got.flatMap((p) => p.items), newestCursor: got[0]!.newestCursor ?? null };
+    const down = [...new Set(got.flatMap((p) => p.unavailable ?? []))];
+    let top: ListPage = { ...last, items: got.flatMap((p) => p.items), newestCursor: got[0]!.newestCursor ?? null };
+    if (down.length) top.unavailable = down;
+    else delete top.unavailable;
     const q = qc.getQueryCache().find({ queryKey: key, exact: true });
     const data = q?.state.data as ListData | undefined;
     if (!q || !data?.pages?.length) return;
     // A page being loaded meanwhile (scrolling) would write over the merge: once more, later.
     if (q.state.fetchStatus === 'fetching') return refreshListsSoon(qc, api, pages > 1);
-    qc.setQueryData(key, mergeListHead(data, top));
+    if (api.sourceOf) top = keepUnavailable(data.pages.flatMap((p) => p.items), top, api.sourceOf, true);
+    // The pages beyond the top were read while other sources were missing (their cursors go on without them): the
+    // top read now replaces them all, so the next page goes on from cursors that have every source.
+    const before = (data.pages[0]?.unavailable ?? []).slice().sort().join(' ');
+    if (before && before !== down.slice().sort().join(' ')) qc.setQueryData(key, { ...data, pages: [top], pageParams: [undefined] });
+    else {
+      const merged = mergeListHead(data, top);
+      // The first page says which sources the last read of the top missed (the merge may keep the old page's).
+      const [head, ...rest] = merged.pages;
+      if (head) {
+        const h: ListPage = { ...head };
+        if (down.length) h.unavailable = down;
+        else delete h.unavailable;
+        merged.pages = [h, ...rest];
+      }
+      qc.setQueryData(key, merged);
+    }
   } catch {
     void qc.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
   }

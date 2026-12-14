@@ -1,11 +1,11 @@
-import { useMemo } from 'react';
+import { useMemo, type ComponentType } from 'react';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { packages as listed } from '../../ext/packages.client';
 import { activeSpaces, byOrder, isSpaceLink as isLinkOf, moduleInfo, moduleOn, packageOn, spacePlace, type ExtensionsReply, type ModuleInfo } from '../../server/extension';
 import { api } from './endpoints';
 import { lowPriorityShown, useConnectorTraits } from './connectors';
 import { SETTINGS_SEGMENT } from './settingsroute';
-import type { AugmentationUI, ConnectorUI, PackageFrame, SettingsSection, SpaceModule } from './extension';
+import type { AugmentationUI, ConnectorSetup, ConnectorUI, PackageFrame, SettingsSection, SpaceModule } from './extension';
 
 // The client's view of the packages (see extension.ts): the one import of ext/ on this side. Routing knows every
 // space of the build, so a link opens one before the server has answered; the sidebar shows only the spaces of
@@ -68,6 +68,15 @@ export function useConnectorUIs(): readonly ConnectorUI[] {
   return useMemo(() => (data ? connectorUIs.filter((x) => moduleOn(data, x.pkg, 'connector', x.ui.id)).map((x) => x.ui) : []), [data]);
 }
 
+/**
+ * The setups of the connectors the server has on (ConnectorUI.setup, 2.5.0), in the order of the build, for an
+ * accounts page: each with its connector's id (an account's source), its network's name and mark.
+ */
+export function useConnectorSetups(): readonly ConnectorSetup[] {
+  const uis = useConnectorUIs();
+  return useMemo(() => uis.flatMap((k) => (k.setup ? [{ id: k.id, name: k.name, icon: k.icon, Panel: k.setup.Panel }] : [])), [uis]);
+}
+
 /** The spaces whose package is on (none until the server has said). */
 export function useActiveSpaces(): readonly SpaceModule[] {
   const data = useExtensions();
@@ -108,6 +117,29 @@ export function useModuleInfo(pkg: string, type: 'augmentation' | 'space' | 'con
 /** Fetches the chunks of an augmentation's slots ahead (after launch, with the conversation's). */
 export function preloadAugmentation(a: AugmentationUI): void {
   for (const c of [a.composer?.Menu, a.composer?.Tools, a.Header, a.Conversation, a.message?.Actions, a.message?.Below, a.message?.Menu]) c?.preload();
+}
+
+const banners = packages.flatMap((p) => (p.Banner ? [{ pkg: p.id, Banner: p.Banner }] : []));
+
+/** The packages' banners over the chat list (ClientPackage.Banner), of the packages the server has on. */
+export function useBanners(): readonly { pkg: string; Banner: ComponentType }[] {
+  const data = useExtensions();
+  return useMemo(() => (data ? banners.filter((x) => packageOn(data, x.pkg)) : []), [data]);
+}
+
+// Every package's hook, called always and in the same order (the build's list), whatever is on: the rules of hooks.
+const coverHooks = packages.flatMap((p) => (p.Banner && p.useCoveredSources ? [{ pkg: p.id, use: p.useCoveredSources }] : []));
+const NONE: readonly string[] = [];
+
+/** The connectors whose unavailability a package's banner explains now (ClientPackage.useCoveredSources), of the packages on. */
+export function useCoveredSources(): readonly string[] {
+  const data = useExtensions();
+  const got = coverHooks.map((x) => {
+    const on = !!data && packageOn(data, x.pkg);
+    return { on, ids: x.use(on) };
+  });
+  const key = got.filter((x) => x.on).flatMap((x) => x.ids).join('\n');
+  return useMemo(() => (key ? key.split('\n') : NONE), [key]);
 }
 
 /** A package's Settings page: its section, the package it is from, whether that package is on. */

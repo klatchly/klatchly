@@ -24,9 +24,19 @@ export type ModuleType = 'connector' | 'space' | 'augmentation' | 'provider';
  * requests waiting on them; identical reads are shared). 2.0: PackageInfo.beep renamed PackageInfo.klatchly (and
  * PackageDetails), with the app's rename to Klatchly. 2.1: a connector's own entries in the core's UI (client
  * ConnectorUI.newChat / links / chatActions and their props types). Additions bump the minor, a removal or a changed
- * signature the major; test/contract.test.ts holds the line (its snapshot, test/contract.json).
+ * signature the major; test/contract.test.ts holds the line (its snapshot, test/contract.json). 2.2: a space's public
+ * API (ServerSpace.publicRoutes, /api/public/<id>/) and OAuth metadata (ServerSpace.oauth, served at /.well-known/),
+ * PackageDetails.publicApi; ChatReader.searchMessages; ChatInfo.formatting and ConnectorShape.displaysMarkdown.
+ * 2.3: ServerSpace.oauth.protectedResource(origin, path?) is given the path asked about (one metadata per address);
+ * an optional argument, so a 2.2 implementation still fits. 2.4: a package's banner (ClientPackage.Banner). 2.5: chat
+ * flags kept by the core for a network that keeps none (ConnectorShape.localFlags, LocalFlag) and a connector's setup
+ * panel on an accounts page (client ConnectorUI.setup, sdk useConnectorSetups). 2.6: private files and secrets the
+ * one way (sdk readPrivateJson, writePrivateJson, removePrivate, readSecretFile, PrivateFileError). 2.7: connecting
+ * accounts step by step (ConnectorShape.login). 2.8: a login checking whether it went through after its source was
+ * lost mid-step (LoginSession.verifying). 2.9: browserPresence / onBrowserPresence. 2.10: a message's id and its
+ * attachments described (ReadMessage.id, ReadMessage.media, ReadAttachment, READ_MEDIA_MAX; READ_IMAGE_MAX exported).
  */
-export const EXTENSION_API = '2.1.0';
+export const EXTENSION_API = '2.11.0';
 
 /** What an augmentation sees: only what the user hands it ('on-demand'), or every upstream event ('events'). */
 export type AugmentationScope = 'on-demand' | 'events';
@@ -237,6 +247,8 @@ export interface PackageDetails {
   sends?: true;
   /** A space of it answers devices holding a token of its own at /api/bearer/<id>/ (ServerSpace.bearerRoutes). Since API 1.24. */
   bearer?: true;
+  /** A space of it answers callers without a session at /api/public/<id>/ (ServerSpace.publicRoutes, OAuth). Since API 2.2. */
+  publicApi?: true;
   /** What it declares it reaches outside the app (1.16): connections, listeners, files, programs. */
   capabilities: PackageCapabilities;
   requires: DependencyStatus[];

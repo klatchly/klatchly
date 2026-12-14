@@ -25,6 +25,7 @@ export type {
   ConnectorChatActionProps,
   ConnectorLinkProps,
   ConnectorNewChatProps,
+  ConnectorSetup,
   ConnectorUI,
   ConversationPanelProps,
   ConversationSlotProps,
@@ -58,8 +59,9 @@ export { HttpError, qs, request } from './api';
 export { lang, localized, useCatalog, useLang, useT } from './i18n';
 export type { Messages } from '../../server/locales/en';
 
-// The server half's info for this module (GET /api/extensions `info`, while its package is on).
-export { useModuleInfo } from './registry';
+// The server half's info for this module (GET /api/extensions `info`, while its package is on); the setups of the
+// connectors that are on, for an accounts page (ConnectorUI.setup, 2.5).
+export { useConnectorSetups, useModuleInfo } from './registry';
 
 // Dates, times and sizes as the core shows them (the UI language).
 export { dateTimeOf, fileSize, relativeTime, timeOf } from './format';

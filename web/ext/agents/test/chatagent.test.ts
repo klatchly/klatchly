@@ -52,7 +52,7 @@ const hermes = fakeRuntime('hermes', [
 useFakeRuntimes({ hermes: hermes.runtime });
 const actor: ChatActor = {
   recentMessages: async () => [],
-  chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true }),
+  chat: async () => ({ title: '', type: 'single', network: '', selfName: null, source: 'test', replies: true, formatting: {} }),
   canSend: (chatID) => !chatID.startsWith('other:'),
   send: async () => ({}),
 };

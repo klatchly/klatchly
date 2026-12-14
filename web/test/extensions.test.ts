@@ -332,7 +332,7 @@ test("the stream of new messages and the actor go to 'events' augmentations only
     Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.actor])),
     { agent: true, helper: false, room: false },
   );
-  // Projected: the declared fields of EventMessage, nothing else (reactions, raw attachments…); other upstream
+  // Projected: the declared fields of EventMessage, nothing else (reactions, raw attachments: only described, 2.10…); other upstream
   // events and entries without ids are not delivered.
   emitChatEvent({ type: 'chat.upserted', entries: [{ id: '!c:x' }] }, 'fake');
   emitChatEvent(
@@ -346,7 +346,7 @@ test("the stream of new messages and the actor go to 'events' augmentations only
     'fake',
   );
   assert.deepEqual(got.agent!.events, [
-    { type: 'message.upserted', source: 'fake', entries: [{ id: 'm1', chatID: '!c:x', text: 'hi', senderID: '@a:x', senderName: 'Sam', timestamp: '2026-11-01T00:00:00Z', type: 'TEXT', isSender: false, attachments: 1 }] },
+    { type: 'message.upserted', source: 'fake', entries: [{ id: 'm1', chatID: '!c:x', text: 'hi', senderID: '@a:x', senderName: 'Sam', timestamp: '2026-11-01T00:00:00Z', type: 'TEXT', isSender: false, attachments: 1, media: [{ index: 0, type: 'file' }] }] },
   ]);
   await r.stop();
   emitChatEvent({ type: 'message.upserted', entries: [{ id: 'm2', chatID: '!c:x', text: 'later' }] }, 'fake');

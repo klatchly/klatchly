@@ -12,6 +12,7 @@ export default {
   chatSources: 'lit vos comptes, les titres et les chiffres de vos discussions (jamais un message)',
   sends: 'envoie des messages en votre nom (ce que vous lui partagez)',
   bearer: 'répond aux appareils munis d’un jeton qui lui est propre',
+  publicApi: 'répond sans session à des appelants de partout (sa propre connexion : jetons, OAuth)',
   network: (to: string) => `Se connecte à : ${to}`,
   noNetwork: 'Aucune connexion propre',
   anyAddress: 'des adresses données à l’exécution',

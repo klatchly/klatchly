@@ -64,6 +64,38 @@ test('handshake: the exact Origin, a valid session and an upgrade, else 400 (nev
   }
 });
 
+test('presence (API 2.9): open sockets and visible windows, counts only, with a listener on change', async () => {
+  const { browserPresence, onBrowserPresence } = await import('../server/sdk.js');
+  const seen: { open: number; visible: number }[] = [];
+  const off = onBrowserPresence((p) => seen.push(p));
+  const sid = newSession();
+  const until = async (f: () => boolean) => {
+    for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(f(), JSON.stringify(browserPresence()));
+  };
+  try {
+    // The sockets of the test before have gone (their close is asynchronous).
+    await until(() => browserPresence().open === 0);
+    const base = browserPresence();
+    const a = await socketOf(sid);
+    await until(() => browserPresence().open === base.open + 1);
+    assert.equal(browserPresence().visible, base.visible, 'no report yet: not visible');
+    a.ws.send(JSON.stringify({ type: 'visibility', visible: true, focused: true, chatID: null }));
+    await until(() => browserPresence().visible === base.visible + 1);
+    a.ws.send(JSON.stringify({ type: 'visibility', visible: false, focused: false, chatID: null }));
+    await until(() => browserPresence().visible === base.visible);
+    a.ws.send(JSON.stringify({ type: 'visibility', visible: true, focused: false, chatID: null }));
+    await until(() => browserPresence().visible === base.visible + 1);
+    a.ws.close();
+    await until(() => browserPresence().open === base.open && browserPresence().visible === base.visible);
+    assert.ok(seen.length >= 4, JSON.stringify(seen));
+    assert.ok(seen.every((p) => Object.keys(p).sort().join() === 'open,visible'), 'counts only');
+  } finally {
+    off();
+    sessions.revoke(sha256(sid));
+  }
+});
+
 test('a session signed out from another device, or signing out: its sockets close with 4001 at once', async () => {
   const phone = newSession();
   const laptop = newSession();

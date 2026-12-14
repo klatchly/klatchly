@@ -1,21 +1,25 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
-import { dateTimeOf, fileSize, HttpError, localized, NetworkBadge, networkName, relativeTime, request, useLang } from '../../../client/src/sdk';
-import type { SettingsBodyProps } from '../../../client/src/sdk';
+import { dateTimeOf, fileSize, HttpError, localized, NetworkBadge, networkName, relativeTime, request, useConnectorSetups, useLang } from '../../../client/src/sdk';
+import type { ConnectorSetup, SettingsBodyProps } from '../../../client/src/sdk';
 import type { AccountReply, AccountStats, AccountView, Capability, Health, QrReply, RecentChat, SourceName, StatsResult } from '../shapes';
 import { NETWORKS_SETTINGS } from '../package';
 import { accountSlug, slugAccount } from '../slug';
 import { useT, type T } from './i18n';
 import { overview, overviewKey } from './launch';
+import { AddNetwork, Reconnect } from './Reconnect';
 import './accounts.css';
 
 // The accounts package's chunk (index.tsx names its parts): every messaging account Klatchly reaches, read-only, as a
 // page of Settings (Settings → Networks, since 1.2: the sidebar button is gone). The page lists the accounts (one
 // card each: status, identity, figures); /settings/ext/accounts/networks/<account> is one account (status, identity,
 // figures, capabilities in plain words, its recent chats, which open in the chat view). The space's old URLs
-// (/networks, /networks/<account>) send on to the same places. Refreshed when shown and every 30 s while shown;
-// nothing here changes anything.
+// (/networks, /networks/<account>) send on to the same places. Refreshed when shown and every 30 s while shown.
+// Nothing of its own changes anything; a connector's own setup (ConnectorUI.setup, API 2.5: credentials, sign-in)
+// shows on the page of its account, and from a card of its own while it lists none. Since 1.4, an account its source
+// no longer lists stays as a "missing" card (Forget removes it), and an account in trouble whose source can sign it in
+// again (SourceName.login) offers Reconnect (Reconnect.tsx: passkey, then a QR code, a code or a form).
 
 const POLL = 30_000;
 
@@ -40,6 +44,12 @@ function useStats() {
 
 const hrefOf = (a: { accountID: string }) => `${NETWORKS_SETTINGS}/${accountSlug(a.accountID)}`;
 
+/** A connector's setup by its id (an account's source), when it has one and is on. */
+function useSetup(source: string | undefined): ConnectorSetup | undefined {
+  const setups = useConnectorSetups();
+  return source ? setups.find((x) => x.id === source) : undefined;
+}
+
 function useOpen() {
   const [, navigate] = useLocation();
   return (to: string) => (e: MouseEvent) => {
@@ -56,6 +66,69 @@ function identityOf(a: AccountView): { name: string; handle?: string } {
   if (fullName) return { name: fullName, ...(handle ? { handle } : {}) };
   if (handle) return { name: handle };
   return { name: networkName(a.network) };
+}
+
+/** The network as a card names it: a missing account says where it ran ("Signal (local bridge)"). */
+function nameOf(t: T, a: AccountView): string {
+  const kind = a.missing && a.bridge?.provider ? t.accounts.bridgeKind[a.bridge.provider] : undefined;
+  return kind ? `${networkName(a.network)} (${kind})` : networkName(a.network);
+}
+
+const daysSince = (iso: string) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 86_400_000));
+
+/** Whether Reconnect is offered: an account in trouble whose source can sign accounts in. */
+const canReconnect = (a: AccountView, source: SourceName | undefined) => !!source?.login && source.ok && a.health === 'trouble';
+
+/**
+ * The dashboard keeps showing a card whose login panel is open, even once the list no longer has it (a missing
+ * account replaced by the one just signed in): the panel says it worked until the user closes it.
+ */
+const HoldCard = createContext<(a: AccountView, on: boolean) => void>(() => {});
+
+/** Reconnect and, for a missing account, Forget; the login panel opens in place. */
+function Actions({ a, source, name }: { a: AccountView; source: SourceName | undefined; name: string }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const hold = useContext(HoldCard);
+  useEffect(() => {
+    if (!open) return;
+    hold(a, true);
+    return () => hold(a, false);
+    // The card as it was when the panel opened.
+  }, [open, hold]);
+  const reconnect = canReconnect(a, source) || open;
+  if (!reconnect && !a.missing) return null;
+  const forget = async () => {
+    setBusy(true);
+    try {
+      await request('POST', `/networks/forget/${accountSlug(a.accountID)}`);
+    } catch {
+      // Already gone: the list is read again anyway.
+    }
+    await qc.invalidateQueries({ queryKey: ['networks'] });
+    setBusy(false);
+  };
+  return (
+    <div className="acc-actions-wrap">
+      {!open && (
+        <div className="acc-actions" data-testid="acc-actions">
+          {reconnect && (
+            <button type="button" className="space-btn" data-testid="acc-reconnect" onClick={() => setOpen(true)}>
+              {t.accounts.reconnect}
+            </button>
+          )}
+          {a.missing && (
+            <button type="button" className="text-btn" data-testid="acc-forget" disabled={busy} title={t.accounts.forgetNote} onClick={() => void forget()}>
+              {t.accounts.forget}
+            </button>
+          )}
+        </div>
+      )}
+      {open && <Reconnect req={{ source: a.source, accountID: a.accountID, ...(a.bridge?.id ? { target: a.bridge.id } : {}) }} source={source} name={name} onClose={() => setOpen(false)} />}
+    </div>
+  );
 }
 
 function statusLabel(t: T, a: AccountView): string {
@@ -153,6 +226,17 @@ function useNumber() {
   return (n: number) => f.format(n);
 }
 
+/** The figures of an account the counted chats do not name (none yet, or not connected when they were counted). */
+const NO_CHATS: AccountStats = { chats: 0, groups: 0, unreadChats: 0, unreadMessages: 0, lowPriority: 0, archived: 0, muted: 0, lastActivity: null };
+
+/**
+ * An account's figures in a count: zeros when its source answered without naming it, unknown (undefined: the
+ * placeholder) while not counted yet or when its source could not be counted (StatsResult.failed), as the server's
+ * statsOf for an account's page.
+ */
+const figuresOf = (stats: StatsResult | undefined, a: { accountID: string; source: string }): AccountStats | undefined =>
+  !stats ? undefined : (stats.byAccount[a.accountID] ?? (stats.failed?.includes(a.source) ? undefined : NO_CHATS));
+
 /** The figures of an account, as tiles: chats, unread, low priority, archived. */
 function Figures({ s, compact }: { s: AccountStats | undefined | null; compact?: boolean }) {
   const t = useT();
@@ -201,6 +285,22 @@ function Trouble({ a, source }: { a: AccountView; source: SourceName | undefined
   const name = useSourceName(source);
   const hint = useSourceHint(source);
   if (a.health !== 'trouble') return null;
+  if (a.missing) {
+    const where = name ?? t.accounts.sourceUnnamed;
+    return (
+      <p className="space-banner warn acc-hint" data-testid="acc-hint">
+        {source?.login ? t.accounts.missingHint(where) : t.accounts.missingNoReconnect(where)}
+      </p>
+    );
+  }
+  // Reconnect is offered: said, with where else.
+  if (canReconnect(a, source)) {
+    return (
+      <p className="space-banner warn acc-hint" data-testid="acc-hint">
+        {t.accounts.hintReconnect(name ?? t.accounts.sourceUnnamed)}
+      </p>
+    );
+  }
   return (
     <p className="space-banner warn acc-hint" data-testid="acc-hint">
       {hint ?? (name ? t.accounts.hint(name) : t.accounts.hintAnywhere)}
@@ -284,35 +384,91 @@ function SourcesDown({ sources }: { sources: readonly SourceName[] }) {
 function Card({ a, s, source }: { a: AccountView; s: AccountStats | undefined; source: SourceName | undefined }) {
   const t = useT();
   const open = useOpen();
+  const setup = useSetup(a.source);
   const id = identityOf(a);
   const sourceName = useSourceName(source);
   const where = whereOf(t, a, sourceName);
+  const name = nameOf(t, a);
   return (
-    <li className={`space-card acc-card ${a.health === 'trouble' ? 'is-dead' : ''}`} data-testid="acc-card" data-health={a.health}>
+    <li className={`space-card acc-card ${a.health === 'trouble' ? 'is-dead' : ''}`} data-testid="acc-card" data-health={a.health} data-status={a.status}>
       <a className="acc-card-link" href={hrefOf(a)} onClick={open(hrefOf(a))} data-testid="acc-card-link">
         <span className="acc-card-head">
           <Tile a={a} size={26} />
           <span className="acc-card-title">
-            <span className="acc-card-net">{networkName(a.network)}</span>
+            <span className="acc-card-net">{name}</span>
             <span className="acc-card-who">
-              {id.name}
-              {id.handle && <span className="acc-handle"> · {id.handle}</span>}
+              {a.missing ? (sourceName ?? '') : id.name}
+              {!a.missing && id.handle && <span className="acc-handle"> · {id.handle}</span>}
             </span>
           </span>
           <Pill a={a} />
         </span>
-        {(a.statusText || a.health !== 'ok') && (
-          <span className="acc-status-line">
-            {a.statusText ?? statusLabel(t, a)} <span className="acc-since" title={t.accounts.sinceNote}>· {sinceText(t, a)}</span>
+        {a.missing ? (
+          <span className="acc-status-line" data-testid="acc-missing">
+            {t.accounts.missingFor(daysSince(a.since))}
           </span>
+        ) : (
+          (a.statusText || a.health !== 'ok') && (
+            <span className="acc-status-line">
+              {a.statusText ?? statusLabel(t, a)} <span className="acc-since" title={t.accounts.sinceNote}>· {sinceText(t, a)}</span>
+            </span>
+          )
         )}
-        <Figures s={s} compact />
+        {!a.missing && <Figures s={s} compact />}
         <span className="acc-card-foot">
-          <span>{s ? (s.lastActivity ? t.accounts.lastActivity(relativeTime(s.lastActivity)) : t.accounts.noActivity) : ' '}</span>
+          <span>{a.missing ? ' ' : s ? (s.lastActivity ? t.accounts.lastActivity(relativeTime(s.lastActivity)) : t.accounts.noActivity) : ' '}</span>
           {where && <span className="acc-where">{where}</span>}
         </span>
       </a>
-      <Trouble a={a} source={source} />
+      {setup ? (
+        a.health !== 'ok' && (
+          <a className="space-btn acc-setup-link" href={hrefOf(a)} onClick={open(hrefOf(a))} data-testid="acc-setup-link">
+            {t.accounts.setUp(setup.name)}
+          </a>
+        )
+      ) : (
+        <>
+          <Trouble a={a} source={source} />
+          <Actions a={a} source={source} name={name} />
+        </>
+      )}
+    </li>
+  );
+}
+
+/**
+ * A connector with a setup that lists no account (it reports none before it is set up): a card of its own, "Not
+ * connected", which opens its setup in place.
+ */
+function SetupCard({ setup }: { setup: ConnectorSetup }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const Icon = setup.icon;
+  const Panel = setup.Panel;
+  return (
+    <li className="space-card acc-card acc-setup-card" data-testid="acc-setup-card" data-source={setup.id}>
+      <div className="acc-card-link">
+        <span className="acc-card-head">
+          <span className="acc-tile off" aria-hidden="true">
+            <Icon size={26} />
+          </span>
+          <span className="acc-card-title">
+            <span className="acc-card-net">{setup.name}</span>
+            <span className="acc-card-who">{t.accounts.notConnected}</span>
+          </span>
+          <span className="space-pill" data-testid="acc-pill">
+            {t.accounts.notConnected}
+          </span>
+        </span>
+        <button type="button" className="space-btn acc-setup-link" aria-expanded={open} data-testid="acc-setup-toggle" onClick={() => setOpen((o) => !o)}>
+          {open ? t.accounts.hideSetup : t.accounts.setUp(setup.name)}
+        </button>
+      </div>
+      {open && (
+        <div className="acc-setup-body" data-testid="acc-setup-panel">
+          <Panel />
+        </div>
+      )}
     </li>
   );
 }
@@ -322,11 +478,21 @@ function Dashboard() {
   const q = useOverview();
   const stats = useStats().data;
   const accounts = q.data?.accounts ?? [];
+  const setups = useConnectorSetups();
+  const [held, setHeld] = useState<Record<string, AccountView>>({});
+  const [adding, setAdding] = useState(false);
+  const hold = useCallback((a: AccountView, on: boolean) => {
+    setHeld(({ [a.accountID]: _, ...rest }) => (on ? { ...rest, [a.accountID]: a } : rest));
+  }, []);
+  const shown = [...accounts, ...Object.values(held).filter((h) => !accounts.some((a) => a.accountID === h.accountID))];
+  // Connectors with a setup and no account listed (a source that did not answer has its own notice).
+  const unlisted = setups.filter((x) => !accounts.some((a) => a.source === x.id) && !q.data?.sources.some((src) => src.id === x.id && !src.ok));
   const num = useNumber();
   const total = Object.values(stats?.byAccount ?? {}).reduce((n, s) => n + s.chats, 0);
   const unread = Object.values(stats?.byAccount ?? {}).reduce((n, s) => n + s.unreadChats, 0);
 
   return (
+    <HoldCard.Provider value={hold}>
     <div className="acc-settings" data-testid="acc-dashboard">
       <div className="acc-settings-top">
         <p className="space-note">{t.accounts.subtitle}</p>
@@ -347,13 +513,27 @@ function Dashboard() {
               {stats && unread > 0 && <span className="acc-stat">{t.accounts.unread(unread)}</span>}
             </div>
             <SourcesDown sources={q.data.sources} />
+            {q.data.sources.some((x) => x.login && x.ok) &&
+              (adding ? (
+                <AddNetwork sources={q.data.sources} onClose={() => setAdding(false)} />
+              ) : (
+                <div>
+                  <button type="button" className="space-btn" data-testid="acc-add-open" onClick={() => setAdding(true)}>
+                    {t.accounts.add.open}
+                  </button>
+                </div>
+              ))}
             {stats && !stats.complete && <p className="space-note">{t.accounts.partial}</p>}
-            {accounts.length === 0 ? (
+            {stats?.failed?.length ? <p className="space-note" data-testid="acc-uncounted">{t.accounts.uncounted}</p> : null}
+            {accounts.length === 0 && unlisted.length === 0 ? (
               <p className="space-note">{t.accounts.empty}</p>
             ) : (
               <ul className="acc-grid" data-testid="acc-grid">
-                {accounts.map((a) => (
-                  <Card key={a.accountID} a={a} s={stats?.byAccount[a.accountID]} source={q.data.sources.find((x) => x.id === a.source)} />
+                {shown.map((a) => (
+                  <Card key={a.accountID} a={a} s={figuresOf(stats, a)} source={q.data.sources.find((x) => x.id === a.source)} />
+                ))}
+                {unlisted.map((x) => (
+                  <SetupCard key={x.id} setup={x} />
                 ))}
               </ul>
             )}
@@ -362,6 +542,7 @@ function Dashboard() {
         )}
       </div>
     </div>
+    </HoldCard.Provider>
   );
 }
 
@@ -437,6 +618,7 @@ function AccountPage({ slug, known }: { slug: string; known: boolean }) {
   const sourceDown = q.error instanceof HttpError && q.error.code === 'source_down';
   const d = q.data;
   const sourceName = useSourceName(d?.source);
+  const setup = useSetup(d?.account.source);
 
   if (!d) {
     return (
@@ -470,14 +652,24 @@ function AccountPage({ slug, known }: { slug: string; known: boolean }) {
       <header className="acc-detail-head">
         <Tile a={a} size={24} />
         <div className="acc-card-title">
-          <span className="acc-card-net">{networkName(a.network)}</span>
-          <span className="acc-card-who">{id.name}</span>
+          <span className="acc-card-net">{nameOf(t, a)}</span>
+          <span className="acc-card-who">{a.missing ? (sourceName ?? '') : id.name}</span>
         </div>
         <span className="acc-head-pill">
           <Pill a={a} />
         </span>
       </header>
       <div className="acc-settings-body">
+        {setup && (
+          <section className="space-block" aria-labelledby="acc-setup-h" data-testid="acc-setup">
+            <h2 id="acc-setup-h" className="space-h">
+              {t.accounts.setupTitle}
+            </h2>
+            <div className="space-card acc-setup-body" data-testid="acc-setup-panel">
+              <setup.Panel />
+            </div>
+          </section>
+        )}
         <section className="space-block" aria-labelledby="acc-status-h">
           <h2 id="acc-status-h" className="space-h">
             {t.accounts.identity}
@@ -486,15 +678,18 @@ function AccountPage({ slug, known }: { slug: string; known: boolean }) {
             <p className="acc-status-big">
               <span className={`acc-dot ${a.health}`} aria-hidden="true" />
               <span>
-                <strong>{statusLabel(t, a)}</strong>
+                <strong>{a.missing ? t.accounts.missingFor(daysSince(a.since)) : statusLabel(t, a)}</strong>
                 {a.statusText && a.statusText !== statusLabel(t, a) && <span className="acc-status-text"> · {a.statusText}</span>}
-                <span className="acc-since" title={dateTimeOf(a.since)}>
-                  {' '}
-                  · {sinceText(t, a)}
-                </span>
+                {!a.missing && (
+                  <span className="acc-since" title={dateTimeOf(a.since)}>
+                    {' '}
+                    · {sinceText(t, a)}
+                  </span>
+                )}
               </span>
             </p>
-            <Trouble a={a} source={d.source} />
+            {!setup && <Trouble a={a} source={d.source} />}
+            {!setup && <Actions a={a} source={d.source} name={nameOf(t, a)} />}
             <LoginQr a={a} source={d.source} />
             <dl className="acc-kvs">
               {a.user.fullName && <Row label={t.accounts.name}>{a.user.fullName}</Row>}
@@ -565,7 +760,7 @@ function AccountPage({ slug, known }: { slug: string; known: boolean }) {
             <p className="space-note">{t.accounts.noCapabilities}</p>
           )}
         </section>
-        <p className="space-note acc-readonly">{t.accounts.readOnly}</p>
+        {!setup && <p className="space-note acc-readonly">{t.accounts.readOnly}</p>}
       </div>
     </div>
   );

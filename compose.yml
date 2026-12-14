@@ -2,8 +2,8 @@
 # - beeper-server: the official headless Beeper Server (Linux build), Desktop API on port 23373. Its token IS the
 #   Beeper (Matrix) access token, and a server not yet signed in lets anyone who reaches it sign it in to THEIR
 #   account: never published, never behind the reverse proxy. Only klatchly talks to it, over the compose network.
-#   Debugging: docker compose exec beeper-server bash (or publish "127.0.0.1:23373:23373" TEMPORARILY).
-#   Setup, first sign-in, token file, backups: docs/beeper-server.md.
+#   Debugging: docker compose exec beeper-server bash (or publish "127.0.0.1:23373:23373" TEMPORARILY, never before
+#   it is signed in). Setup, first sign-in (scripts/beeper-signin.sh), token file, backups: docs/beeper-server.md.
 # - klatchly: the web app (SPA + backend: passkeys, allow-listed relay to beeper-server, WebSocket), published on
 #   127.0.0.1 only, behind a reverse proxy that terminates TLS (deploy/Caddyfile.example) or Cloudflare Tunnel.
 #   First passkey: docker compose exec klatchly /nodejs/bin/node /app/dist/cli.js enroll
@@ -14,28 +14,30 @@
 # Secrets are files (secrets/, never committed), referenced by path variables; never put a secret in .env.
 #
 # Data: volumes beeper-data (Matrix session, E2EE keys, SQLite) and klatchly-data (state.json: passkeys, hashed
-# sessions, hashed enrollment codes); beeper-cache holds the app beeper-server unpacks on its first start (no data:
-# deleting it only costs one more unpack). Images are built locally (pull_policy: never); tag = Beeper / klatchly version.
+# sessions, hashed enrollment codes). Images are built locally (pull_policy: never). beeper-server's build is Beeper's
+# latest stable one unless .env pins BEEPER_VERSION + BEEPER_SHA256 (its tag: that version, or latest).
 name: ${COMPOSE_PROJECT_NAME:-klatchly}
 
 services:
   beeper-server:
     build:
       context: ./server
-      # Runtime uid/gid and owner of /data: an otherwise unused uid on the host.
       args:
+        # Runtime uid/gid and owner of /data: an otherwise unused uid on the host.
         KLATCHLY_UID: ${KLATCHLY_UID:-10001}
         KLATCHLY_GID: ${KLATCHLY_GID:-10001}
-    image: beeper-server:4.3.284
+        # Which official build (server/Dockerfile): latest = Beeper's current stable one, checked against its update
+        # feed; a version and its SHA-256 = exactly that build (reproducible).
+        BEEPER_VERSION: ${BEEPER_VERSION:-latest}
+        BEEPER_SHA256: ${BEEPER_SHA256:-}
+    image: beeper-server:${BEEPER_VERSION:-latest}
     pull_policy: never
     restart: unless-stopped
     environment:
       TZ: ${KLATCHLY_TZ:-UTC}
     volumes:
+      # The only writable places are /data and /tmp: the app is unpacked into the image at build time.
       - beeper-data:/data
-      # The binary unpacks its embedded app here on first start (XDG_CACHE_HOME=/cache in the image), once: the
-      # volume survives restarts and recreations. The only writable place with /data and /tmp.
-      - beeper-cache:/cache
     # No published port (see the header for debugging).
     read_only: true
     tmpfs: [/tmp]
@@ -57,7 +59,7 @@ services:
         KLATCHLY_PACKAGES: ${KLATCHLY_PACKAGES:-}
       # Packages from another folder (<id>/ folders, and an optional packages.json), in compose.override.yml:
       #   services: {klatchly: {build: {additional_contexts: {extra: ../my-packages}}}}
-    image: klatchly:0.28.0
+    image: klatchly:0.40.4
     pull_policy: never
     restart: unless-stopped
     user: "${KLATCHLY_UID:-10001}:${KLATCHLY_GID:-10001}"
@@ -77,6 +79,8 @@ services:
       KLATCHLY_TRUSTED_PROXIES: ${KLATCHLY_TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
       KLATCHLY_UPSTREAM: http://beeper-server:23373
       KLATCHLY_TOKEN_FILE: /run/secrets/beeper_token
+      # Signing beeper-server in again and verifying it from Settings → Beeper (docs/beeper-server.md § 4.2): on unless 0.
+      KLATCHLY_BEEPER_INAPP_SETUP: ${KLATCHLY_BEEPER_INAPP_SETUP:-}
       KLATCHLY_DATA_DIR: /data
       # Sign-in through an OIDC provider, next to the passkeys (docs/self-hosting.md, "Sign-in with an OIDC
       # provider"). Empty issuer: off, nothing changes. The client secret is a file (a secret added in
@@ -138,5 +142,4 @@ secrets:
 
 volumes:
   beeper-data:
-  beeper-cache:
   klatchly-data:

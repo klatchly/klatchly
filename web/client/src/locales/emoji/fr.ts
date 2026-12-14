@@ -112,7 +112,7 @@ export default {
 🤏 petit pincée
 ✌️ victoire paix
 🤞 doigts croisés chance
-🫰 coeur doigts
+🫰 doigts coeur
 🤟 je t'aime
 🤘 rock cornes
 🤙 appelle-moi

@@ -51,3 +51,39 @@ export const matrix = {
   errLeaveUnavailable: 'This Beeper server does not let Klatchly leave rooms. Leave from a Beeper app instead.',
 };
 export type BeeperMatrix = Widen<typeof matrix>;
+
+/**
+ * beeper-server's own state (server/health.ts): the shell's banner, Settings → Beeper's entry, and the notifications
+ * the server sends (in each device's language).
+ */
+export const status = {
+  settingsTitle: 'Beeper',
+  /** The banner over the chat list, with a link to Settings → Beeper. */
+  banner: {
+    'signed-out': 'Beeper is signed out: no new messages arrive.',
+    'token-rejected': 'Beeper does not accept Klatchly’s token any more.',
+    'needs-verification': 'Waiting for device verification.',
+    'needs-secrets': 'Beeper needs its encryption keys (verification).',
+    down: 'beeper-server cannot be reached.',
+    otherAccount: (user: string) => `beeper-server is now signed in to a DIFFERENT account (${user}): fix it from the terminal (docs).`,
+    fix: 'Fix',
+    open: 'Open',
+  },
+  push: {
+    title: 'Klatchly · Beeper',
+    unwell: {
+      'signed-out': 'Beeper is signed out: no new messages arrive. Sign it in again in Settings → Beeper.',
+      'token-rejected': 'Beeper refuses Klatchly’s token: messages no longer arrive. See Settings → Beeper.',
+      'needs-verification': 'Beeper is waiting for its device to be verified. Open Settings → Beeper.',
+      'needs-secrets': 'Beeper needs its encryption keys: verify it in Settings → Beeper.',
+      down: 'beeper-server has not answered for a few minutes.',
+    },
+    reminderPrefix: 'Still: ',
+    recovered: 'Beeper is back to normal.',
+    signedIn: (user: string, device: string) => `Beeper was signed in from Klatchly (${user}, device ${device}). Not you? Check Settings → Beeper.`,
+    otherAccount: (user: string) => `beeper-server was signed in to a DIFFERENT account (${user}). Klatchly does not use it: fix it from the terminal.`,
+    unexpectedAccount: (user: string, expected: string) =>
+      `Klatchly now reads beeper-server as ${user}, not the expected ${expected}. If that is your choice, confirm it from the terminal (cli.js beeper reset-identity).`,
+  },
+};
+export type BeeperStatus = Widen<typeof status>;

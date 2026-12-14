@@ -194,3 +194,43 @@ test('an empty message event: the conversation on screen reads its newest page (
   off();
   qc.clear();
 });
+
+test('a list refreshed while a source is down keeps its cached chats (stale, in place); back, the top replaces pages read without it', async () => {
+  const qc = client();
+  const fetched: string[] = [];
+  // On screen, scrolled to page 5: its head is refreshed (refreshHead), the rest kept.
+  const key = ['chats', 'scrolled'];
+  const data = listData(5);
+  // c1 and c3 are the source "b"'s.
+  const sourceOf = (id: string) => (id === 'c1' || id === 'c3' ? 'b' : 'a');
+  let down = true;
+  const { api } = fakeApi({
+    sourceOf,
+    async listPage(_key, cursor) {
+      const i = cursor ? Number(cursor.slice(1)) : 0;
+      const p = chats(i * 2, 2, `p${i + 1}`);
+      if (!down) return p;
+      return { ...p, items: p.items.filter((c) => sourceOf(c.id) !== 'b'), unavailable: ['b'] };
+    },
+  });
+  const off = shownList(qc, key, data, fetched);
+  refreshListsSoon(qc, api);
+  await sleep(LIST_REFRESH_MS + 100);
+  type P = NewestPage<Chat & { stale?: boolean }> & { unavailable?: string[] };
+  let now = qc.getQueryData<{ pages: P[]; pageParams: unknown[] }>(key)!;
+  const all = now.pages.flatMap((p) => p.items).map((c) => c.id);
+  assert.deepEqual(all, Array.from({ length: 10 }, (_, i) => `c${i}`), "the down source's chats stay, each once, in time order");
+  assert.deepEqual(now.pages[0]!.unavailable, ['b']);
+  // Back: the first pages read again replace the pages read without it (their cursors go on without it).
+  down = false;
+  refreshListsSoon(qc, api);
+  await sleep(LIST_REFRESH_MS + 100);
+  now = qc.getQueryData<{ pages: P[]; pageParams: unknown[] }>(key)!;
+  assert.equal(now.pages.length, 1);
+  assert.deepEqual(now.pageParams, [undefined]);
+  assert.deepEqual(now.pages[0]!.items.map((c) => c.id), ['c0', 'c1']);
+  assert.equal(now.pages[0]!.unavailable, undefined);
+  assert.ok(!now.pages[0]!.items.some((c) => c.stale));
+  off();
+  qc.clear();
+});

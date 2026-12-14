@@ -43,7 +43,10 @@ const overflowX = (page) => page.evaluate(() => document.documentElement.scrollW
   await page.waitForSelector('[data-testid=settings-item-accounts-networks]', { timeout: 15000 });
   if (OFFLINE) {
     const n = await page.locator('[data-testid=settings-item-accounts-networks] [data-testid=settings-item-count]').textContent().catch(() => null);
-    check(n === '1', `offline: the menu entry counts the accounts in trouble (${n})`);
+    const expected = String((await page.evaluate(async () => (await fetch('/api/networks/overview')).json())).trouble);
+    check(n === expected && Number(n) >= 1, `offline: the menu entry counts the accounts in trouble (${n}, Slack and any connector not set up)`);
+    // A connector's setup is on the Networks page (ConnectorUI.setup), not a menu entry of its own.
+    check(!(await page.isVisible('[data-testid=settings-item-lark-account]')), 'no Settings entry of its own for Lark');
   }
   await page.click('[data-testid=settings-item-accounts-networks]');
   check(new URL(page.url()).pathname === '/settings/ext/accounts/networks', 'route is /settings/ext/accounts/networks');
@@ -57,7 +60,8 @@ const overflowX = (page) => page.evaluate(() => document.documentElement.scrollW
   check(cards === rows.length, `a card per account (${cards})`);
   await page.waitForSelector('[data-testid=acc-card] [data-testid=acc-figures]', { timeout: 20000 });
   check(await page.isVisible('[data-testid=acc-summary]'), 'summary chips on top of the dashboard');
-  const trouble = page.locator('[data-testid=acc-card][data-health=trouble]');
+  // A card in trouble whose connector has no setup of its own (Slack, through Beeper): the hint.
+  const trouble = page.locator('[data-testid=acc-card][data-health=trouble]', { has: page.locator('[data-testid=acc-hint]') });
   if ((await trouble.count()) > 0) {
     check(await trouble.first().locator('[data-testid=acc-hint]').isVisible(), 'a card in trouble says what to do (no reconnect from here)');
     check(/reconnect it (in|where)/.test((await trouble.first().textContent()) ?? ''), 'the hint says where to reconnect');
@@ -142,7 +146,8 @@ const overflowX = (page) => page.evaluate(() => document.documentElement.scrollW
   check((await overflowX(phone)) <= 0, 'phone: no horizontal overflow (list)');
   await phone.waitForTimeout(500);
   await shot(phone, 'accounts-phone');
-  await phone.locator('[data-testid=acc-card-link]').first().click();
+  // Offline, the first card in trouble that says what to do (a connector with a setup of its own shows a button instead).
+  await (OFFLINE ? phone.locator('[data-testid=acc-card]', { has: phone.locator('[data-testid=acc-hint]') }).first().locator('[data-testid=acc-card-link]') : phone.locator('[data-testid=acc-card-link]').first()).click();
   await phone.waitForSelector('[data-testid=acc-detail][data-account]', { timeout: 15000 });
   check(await phone.isVisible('[data-testid=acc-back]'), 'phone: "Tous les réseaux" link');
   if (OFFLINE) check(await phone.isVisible('[data-testid=acc-hint]'), 'phone: the account in trouble says what to do');

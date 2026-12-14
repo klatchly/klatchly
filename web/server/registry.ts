@@ -9,6 +9,7 @@ import { chatReader, type ChatReader } from './chatread.js';
 import { chatSender, type ChatSender } from './chatsender.js';
 import { chatSources, type ChatSources } from './chatsources.js';
 import { Listeners } from './listeners.js';
+import { localFlagged, validLocalFlags } from './localflags.js';
 import {
   byOrder,
   capabilitiesOf,
@@ -171,6 +172,33 @@ export interface ServerSpace extends ModuleBase, SpaceInfo {
    */
   bearerRoutes?: Hono<Env>;
   /**
+   * Its API open to callers that bring no session and maybe no token yet (an OAuth client registering itself or
+   * trading a code for a token, an MCP client finding out how to sign in), mounted at /api/public/<id>/ before the
+   * origin check and the session guard: the cookie is never read there, the body is capped at 64 KB, and it answers
+   * 404 while the package is off or the space hidden; anything else under /api/public/ is a 404. The module checks
+   * every credential itself and limits the rate itself. It may answer 401 with a `WWW-Authenticate` header where a
+   * protocol requires it (OAuth / MCP discovery), sparingly: the reverse proxy's ban rules count 401s
+   * (deploy/Caddyfile.example). Settings → Extensions says the package has one. Since API 2.2.
+   */
+  publicRoutes?: Hono<Env>;
+  /**
+   * It is an OAuth 2 authorization server for its public API (publicRoutes required): the core serves its metadata at
+   * the well-known addresses clients look up (RFC 8414 and RFC 9728, with and without the path of its public API, and
+   * the OpenID configuration name some clients try), so a client given only an address finds how to sign in. `origin`
+   * is the app's configured address. Since API 2.2.
+   */
+  oauth?: {
+    /** RFC 8414 authorization server metadata (its issuer: `${origin}/api/public/<id>`). */
+    authorizationServer(origin: string): Record<string, unknown>;
+    /**
+     * RFC 9728 protected resource metadata for a resource under its public API. `path` (since API 2.3): the path asked
+     * about, as read after the well-known name (`/api/public/<id>/…`, or '' for the bare well-known address), so a
+     * space with several resources (one per address) names the one asked about in `resource`. An implementation
+     * written for 2.2 ignores it.
+     */
+    protectedResource(origin: string, path?: string): Record<string, unknown>;
+  };
+  /**
    * Its home page (`path` itself, not its places) opens the app's shell signed out too, which signs in and then shows
    * the page with its query (a link shared from another app into /share is not lost). Every other page of every space
    * stays a 302 to / signed out. Decided from the build's declarations alone: nothing of the module runs (no `shown`)
@@ -234,12 +262,13 @@ const ID = /^[a-z][a-z0-9-]{0,31}$/;
 // A device API's Authorization header (ServerSpace.bearerRoutes): the scheme, one space, a URL-safe token.
 const BEARER = /^Bearer [A-Za-z0-9._~-]{16,256}$/;
 const BEARER_BODY_MAX = 64 * 1024;
+const PUBLIC_BODY_MAX = 64 * 1024;
 // Ids of the core's sections and pages, and first segments of its paths and API: a space or a module with routes
 // cannot take them (the core's routes come first anyway: this keeps a package from being silently shadowed).
 const RESERVED = new Set([
   'chats', 'chat', 'lowpriority', 'archive', 'archives', 'inbox', 'settings', 'enroll', 'healthz', 'assets', 'splash', 'pdfjs',
   'api', 'accounts', 'auth', 'extensions', 'forward', 'media', 'messages', 'notify', 'preview',
-  'preview-img', 'push', 'push-links', 'session', 'thumb', 'upload', 'ws', 'bearer',
+  'preview-img', 'push', 'push-links', 'session', 'thumb', 'upload', 'ws', 'bearer', 'public',
 ]);
 // First parts of the core's own frames over /api/ws (upstream events, delivery ticks, keepalives, the browser's
 // messages, the packages' state): no module may take them as its id, as its frames are "<id>" or "<id>.<x>"
@@ -291,7 +320,10 @@ function validate(packages: readonly ServerPackage[]): void {
       if ('chatSources' in m && m.chatSources !== undefined && (m.type !== 'space' || m.chatSources !== true)) throw new Error(`${p.id}: ${key} chatSources is for spaces only (true)`);
       if ('sends' in m && m.sends !== undefined && (m.type !== 'space' || m.sends !== true)) throw new Error(`${p.id}: ${key} sends is for spaces only (true)`);
       if ('bearerRoutes' in m && m.bearerRoutes !== undefined && m.type !== 'space') throw new Error(`${p.id}: ${key} bearerRoutes is for spaces only`);
+      if ('publicRoutes' in m && m.publicRoutes !== undefined && m.type !== 'space') throw new Error(`${p.id}: ${key} publicRoutes is for spaces only`);
+      if ('oauth' in m && m.oauth !== undefined && (m.type !== 'space' || !m.publicRoutes)) throw new Error(`${p.id}: ${key} oauth needs a space with publicRoutes`);
       if ('signedOutPage' in m && m.signedOutPage !== undefined && (m.type !== 'space' || m.signedOutPage !== true)) throw new Error(`${p.id}: ${key} signedOutPage is for spaces only (true)`);
+      if (m.type === 'connector' && !validLocalFlags(m)) throw new Error(`${p.id}: ${key} localFlags: isPinned, isMuted, isArchived, isLowPriority only`);
       if (m.type === 'connector' && !m.owns && ++legacy > 1) throw new Error(`${p.id}: ${key} is a second connector without owns (legacy catch-all)`);
       if (m.type === 'connector' && m.mediaRoutes?.length && (!m.routes || m.mediaRoutes.some((r) => !ID.test(r)))) {
         throw new Error(`${p.id}: ${key} mediaRoutes need routes and plain names`);
@@ -411,7 +443,10 @@ export class Registry {
       legacyLogged.add(p.id);
       log('ext', 'connector without owns (legacy catch-all)', { id: p.id });
     }
-    this.packages = [...packages].sort(byOrder);
+    // A connector that leaves flags to the core (ConnectorShape.localFlags) is used through the core's overlay.
+    this.packages = packages
+      .map((p) => (p.modules.some((m) => m.type === 'connector' && m.localFlags?.length) ? { ...p, modules: p.modules.map((m) => (m.type === 'connector' ? localFlagged(m) : m)) } : p))
+      .sort(byOrder);
     this.byID = new Map(this.packages.map((p) => [p.id, p]));
     for (const p of this.packages) {
       for (const m of p.modules) {
@@ -602,6 +637,39 @@ export class Registry {
   }
 
   /**
+   * The spaces' public APIs (ServerSpace.publicRoutes), to mount by the app before its origin check and session
+   * guard: [/api/public/<id>, routes]. Each answers only while its package is on and its space shown, with a 64 KB
+   * body at most; the module checks credentials itself.
+   */
+  publicRoutes(): [string, Hono<Env>][] {
+    return this.packages.flatMap((p) =>
+      p.modules.flatMap((m): [string, Hono<Env>][] => {
+        if (m.type !== 'space' || !m.publicRoutes) return [];
+        const r = new Hono<Env>();
+        r.use('*', async (c, next) => {
+          if (!this.isActive(p.id) || isHidden(m)) return c.json({ error: 'not_found' }, 404);
+          const length = Number(c.req.header('content-length') ?? 0);
+          if (!(length <= PUBLIC_BODY_MAX)) return c.json({ error: 'too_large' }, 413);
+          await next();
+        });
+        r.use('*', bodyLimit({ maxSize: PUBLIC_BODY_MAX, onError: (c) => c.json({ error: 'too_large' }, 413) }));
+        r.route('/', m.publicRoutes);
+        return [[`/api/public/${m.id}`, r]];
+      }),
+    );
+  }
+
+  /**
+   * The OAuth metadata of active spaces (ServerSpace.oauth), by space id: what the app serves at the well-known
+   * addresses. Read at each request (a package going off takes its metadata away).
+   */
+  oauthSpaces(): { id: string; oauth: NonNullable<ServerSpace['oauth']> }[] {
+    return this.packages.flatMap((p) =>
+      p.modules.flatMap((m) => (m.type === 'space' && m.oauth && m.publicRoutes && this.isActive(p.id) && !isHidden(m) ? [{ id: m.id, oauth: m.oauth }] : [])),
+    );
+  }
+
+  /**
    * Whether an API path is a media relay of an active connector (ConnectorShape.mediaRoutes: /api/<id>/<name>
    * or /api/<id>/<name>/<file>), which sets its own sandboxed headers.
    */
@@ -715,6 +783,7 @@ export class Registry {
           ...(p.modules.some((m) => m.type === 'space' && m.chatSources) ? { chatSources: true as const } : {}),
           ...(p.modules.some((m) => m.type === 'space' && m.sends) ? { sends: true as const } : {}),
           ...(p.modules.some((m) => m.type === 'space' && m.bearerRoutes) ? { bearer: true as const } : {}),
+          ...(p.modules.some((m) => m.type === 'space' && m.publicRoutes) ? { publicApi: true as const } : {}),
           capabilities: capabilitiesOf(p),
           requires: dep(p.requires),
           enhances: dep(p.enhances),

@@ -15,8 +15,9 @@ import { registry } from './setup.js';
 // The Desktop API's WebSocket, canned (on KLATCHLY_UPSTREAM's port, /v1/ws, with the token): the persistent socket
 // (BeeperEvents: subscribed to everything, its events into the core; 'ready' recounts the badge from /v1/chats)
 // and one socket per browser socket (openLive, through the core's /api/ws: the browser's subscriptions
-// forwarded once validated, only the domain frames back, keepalive pings, the upstream's end closing the
-// browser's socket with 1011).
+// forwarded once validated, only the domain frames back, keepalive pings; Beeper alone in the build, the upstream's
+// end closes the browser's socket with 1011: nothing else is live. With other connectors it stays open and the feed
+// is opened again: test/livefeeds.test.ts).
 
 type Conn = { ws: WebSocket; auth?: string; got: unknown[] };
 const conns: Conn[] = [];
@@ -130,7 +131,7 @@ test('live session: queued subscriptions, frames to the sink, pings answered or 
   conns.length = 0;
 });
 
-test('through /api/ws: validated subscriptions forwarded, domain frames only, the upstream ending closes the browser socket (1011)', async () => {
+test('through /api/ws: validated subscriptions forwarded, domain frames only, the upstream ending closes the browser socket when Beeper is alone (1011)', async () => {
   const app = createApp(registry);
   const browsers = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
   const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1', websocket: { server: browsers } }) as Server;
@@ -147,6 +148,9 @@ test('through /api/ws: validated subscriptions forwarded, domain frames only, th
     await new Promise((r) => b.once('open', r));
     await until(() => conns.length === 1, 'upstream socket per browser');
     const c = conns[0]!;
+    // The browser's 'ready' is the core's, once the upstream socket is ready.
+    frame(c, { type: 'ready' });
+    await until(() => down.some((f) => f.type === 'ready'), 'ready');
     b.send(JSON.stringify({ type: 'subscriptions.set', chatIDs: ['c1', 'c2'] }));
     await until(() => c.got.length === 1, 'subscription forwarded');
     assert.deepEqual(c.got, [{ type: 'subscriptions.set', chatIDs: ['c1', 'c2'] }]);
@@ -160,8 +164,8 @@ test('through /api/ws: validated subscriptions forwarded, domain frames only, th
     frame(c, 'not json');
     await until(() => down.some((f) => f.type === 'chat.deleted'), 'frames');
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(down.map((f) => f.type).filter((t) => t !== 'keepalive'), ['message.upserted', 'chat.deleted']);
-    // The upstream goes away: the browser's socket closes with 1011.
+    assert.deepEqual(down.map((f) => f.type).filter((t) => t !== 'keepalive'), ['ready', 'message.upserted', 'chat.deleted']);
+    // The upstream goes away, Beeper alone in the build: the browser's socket closes with 1011.
     c.ws.close();
     await until(() => code !== 0, 'browser closed');
     assert.equal(code, 1011);

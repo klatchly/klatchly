@@ -1,9 +1,14 @@
 // First: the former BEEP_* variables, before any module reads the environment.
 import './legacyenv.js';
+import { existsSync, renameSync, rmSync } from 'node:fs';
 import { get as httpsGet } from 'node:https';
+import { join } from 'node:path';
+import { config } from './config.js';
 import { Store } from './store.js';
+import { readPrivateFileAt } from './private.js';
 import { addEnrollCode, liveSession, newEnrollCode, prunePush, sessionExpiry, voidKnownDevice } from './sessions.js';
 import { canRemovePasskey, legacyAuth, passkeyLabel, storedOidc } from './auth.js';
+import { BEEPER_DATA_TOKEN, BEEPER_IDENTITY, BEEPER_PENDING_TOKEN, beeperSignIn, parseTokenRecord, SignInError, terminalIO, writeIdentity } from './beepersignin.js';
 
 // Administrative CLI, run inside the container: docker exec klatchly /nodejs/bin/node /app/dist/cli.js <cmd>
 const dataDir = process.env.KLATCHLY_DATA_DIR || '/data';
@@ -19,8 +24,9 @@ const iso = (t: number) => new Date(t).toISOString();
 function usage(): never {
   process.stderr.write(
     'usage: cli.js enroll | codes revoke-all | sessions list|revoke <prefix>|revoke-all |\n' +
-      '       passkeys list|rename <id> <label>|remove <id> [--force] | push list|clear | health |\n' +
-      '       auth status | auth oidc unlink\n',
+      '       passkeys list|export|rename <id> <label>|remove <id> [--force] | push list|clear | health |\n' +
+      '       auth status | auth oidc unlink | beeper signin <token file> | beeper signin --data |\n' +
+      '       beeper forget-token | beeper accept-pending | beeper reset-identity\n',
   );
   process.exit(2);
 }
@@ -92,6 +98,17 @@ async function main(): Promise<void> {
         }
         return;
       }
+      if (sub === 'export') {
+        // The public half of each passkey, with the sites they sign for: for a service that checks the owner's passkey
+        // itself (the Deck door's `login_passkeys`, docs/deck.md). Public keys only: nothing here signs anything.
+        const out = {
+          rp_ids: [...new Set(config().sites.map((x) => x.rpID))],
+          origins: config().sites.map((x) => x.origin),
+          credentials: store.read().credentials.map((c) => ({ id: c.id, public_key: c.publicKey, label: c.label })),
+        };
+        process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+        return;
+      }
       if (sub === 'rename' && arg) {
         const label = passkeyLabel(argv.filter((a) => !a.startsWith('--')).slice(3).join(' '));
         if (!label) return usage();
@@ -147,6 +164,15 @@ async function main(): Promise<void> {
     }
     case 'auth':
       return authCommand();
+    case 'beeper':
+      if (sub === 'forget-token' && !arg) return forgetDataToken();
+      if (sub === 'accept-pending' && !arg) return acceptPending();
+      if (sub === 'reset-identity' && !arg) return resetIdentity();
+      if (sub !== 'signin') return usage();
+      // --data: the data token of the data volume (the beeper package prefers it and picks it up without a restart).
+      if (flags.has('--data')) return arg ? usage() : beeperSignInCommand(join(dataDir, BEEPER_DATA_TOKEN), true);
+      if (!arg) return usage();
+      return beeperSignInCommand(arg, false);
     case 'health': {
       // Native HTTPS (KLATCHLY_TLS_CERT): its certificate names the public host, not 127.0.0.1; not checked here.
       const ok = process.env.KLATCHLY_TLS_CERT ? await httpsHealth() : (await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(4000) })).ok;
@@ -186,6 +212,77 @@ function authCommand(): void {
       (pinned ? `oidc pinned by KLATCHLY_OIDC_ALLOWED_SUB: subject ${pinned}\n` : '') +
       (legacy ? `stored mode ${legacy}: removed, the server falls back to passkeys at start\n` : ''),
   );
+}
+
+/**
+ * Signing beeper-server in (beepersignin.ts: never signed in, or its session lost), run on the Compose network by
+ * scripts/beeper-signin.sh: asks for the e-mail and the code, writes the token to a new file (0400) or, with --data,
+ * to the data token of the data volume (0600, replaced atomically), never prints it.
+ */
+async function beeperSignInCommand(out: string, record: boolean): Promise<void> {
+  const io = terminalIO();
+  try {
+    const r = await beeperSignIn({ upstream: process.env.KLATCHLY_UPSTREAM || 'http://beeper-server:23373', out, io, record });
+    io.say(`Signed in: ${r.userID || '?'}, device ${r.deviceID || '?'}, state ${r.state || '?'}. Token written (mode ${record ? '0600' : '0400'}), never shown.`);
+    // A different account signed in from the terminal is the owner's choice: no token waits aside any more.
+    if (record) rmSync(join(dataDir, BEEPER_PENDING_TOKEN), { force: true });
+    // The terminal decides the account: it becomes the expected one (the in-app sign-in's same-account guard).
+    if (record && r.userID) writeIdentity(join(dataDir, BEEPER_IDENTITY), { userID: r.userID, deviceID: r.deviceID });
+    if (record) io.say('Klatchly picks the new token up within a minute (no restart).');
+  } catch (e) {
+    if (!(e instanceof SignInError)) throw e;
+    process.stderr.write(`sign-in failed: ${e.message}\n${e.hint}\n`);
+    process.exitCode = 1;
+  } finally {
+    io.close();
+  }
+}
+
+/**
+ * Removes the data token (and a token the in-app sign-in kept aside for another account): Klatchly falls back to the
+ * mounted token file (KLATCHLY_TOKEN_FILE) within a minute.
+ */
+function forgetDataToken(): void {
+  let n = 0;
+  // The expected account goes too: Klatchly records it again from the token it then uses.
+  for (const name of [BEEPER_DATA_TOKEN, BEEPER_PENDING_TOKEN, BEEPER_IDENTITY]) {
+    const file = join(dataDir, name);
+    try {
+      rmSync(file);
+      n++;
+      process.stdout.write(`removed ${name}\n`);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+  }
+  if (!n) process.stdout.write('no data token\n');
+}
+
+/**
+ * The owner's choice, from the terminal only: the token the in-app sign-in kept aside because it is ANOTHER account's
+ * (beeper-token.pending.json) becomes the data token, used from now on (within a minute, no restart).
+ */
+function acceptPending(): void {
+  const pending = join(dataDir, BEEPER_PENDING_TOKEN);
+  if (!existsSync(pending)) {
+    process.stdout.write('no token waits aside\n');
+    process.exitCode = 1;
+    return;
+  }
+  const record = parseTokenRecord(readPrivateFileAt(pending) ?? '');
+  renameSync(pending, join(dataDir, BEEPER_DATA_TOKEN));
+  // That account is the expected one from now on.
+  if (record?.userID) writeIdentity(join(dataDir, BEEPER_IDENTITY), { userID: record.userID, deviceID: record.deviceID });
+  process.stdout.write(`${BEEPER_PENDING_TOKEN} is now the data token (${BEEPER_DATA_TOKEN}); Klatchly uses it within a minute\n`);
+}
+
+/**
+ * Forgets the account Klatchly expects (after the token file was replaced with another account's from the terminal):
+ * it is recorded again from the token in use at the next check.
+ */
+function resetIdentity(): void {
+  rmSync(join(dataDir, BEEPER_IDENTITY), { force: true });
+  process.stdout.write(`removed ${BEEPER_IDENTITY}: the account in use becomes the expected one at the next check\n`);
 }
 
 function httpsHealth(): Promise<boolean> {

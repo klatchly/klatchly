@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attachmentPlanFor, imageConversion, type AttachmentCaps } from '../server/attachplan.js';
-import { nameFor, prepareFile, sniffImage, untyped, type Redraw } from '../client/src/attachprep.js';
+import { attachmentPlanFor, imageConversion, oversizedImage, type AttachmentCaps } from '../server/attachplan.js';
+import { nameFor, prepareFile, sniffImage, typeFor, UnreadableFile, untyped, type Redraw } from '../client/src/attachprep.js';
 
 // What the composer does with a file before planning and uploading it (client/src/attachprep.ts), and the plan's
 // conversion rule (server/attachplan.ts imageConversion), on made-up capabilities.
@@ -29,6 +29,11 @@ test('sniffImage: picture types from their first bytes; anything else unknown', 
   assert.equal(sniffImage(new TextEncoder().encode('\x00\x00\x00\x1cftypavif\x00\x00')), 'image/avif');
   assert.equal(sniffImage(new TextEncoder().encode('%PDF-1.4\n')), undefined);
   assert.equal(sniffImage(new Uint8Array(0)), undefined);
+  assert.equal(sniffImage(new TextEncoder().encode('II*\x00\x08\x00\x00\x00')), 'image/tiff');
+  assert.equal(sniffImage(new TextEncoder().encode('MM\x00*\x00\x00\x00\x08')), 'image/tiff');
+  assert.equal(sniffImage(new TextEncoder().encode('\x00\x00\x00\x18ftypheic\x00\x00')), 'image/heic');
+  assert.equal(sniffImage(new TextEncoder().encode('\x00\x00\x00\x18ftypmif1\x00\x00')), 'image/heif');
+  assert.equal(sniffImage(new TextEncoder().encode('\x00\x00\x00\x18ftypisom\x00\x00')), undefined);
   assert.equal(sniffImage(PNG.subarray(0, 4)), undefined);
 });
 
@@ -52,14 +57,14 @@ test('a PNG screenshot is a photo where PNG photos are taken: no conversion, cap
   assert.equal(imageConversion(undefined, 'image/bmp', 500), undefined, 'no capabilities known: anything goes');
 });
 
-test('imageConversion: refused or file-only pictures become PNG (else JPEG) where that is a photo, within its limit', () => {
-  assert.deepEqual(imageConversion(photosOnly, 'image/bmp', 500), { type: 'image/png', maxBytes: 1000 });
-  assert.deepEqual(imageConversion(photosOnly, 'image/avif', 500), { type: 'image/png', maxBytes: 1000 });
+test('imageConversion: refused or file-only pictures become PNG (else JPEG) where that is a photo', () => {
+  assert.deepEqual(imageConversion(photosOnly, 'image/bmp', 500), { type: 'image/png' });
+  assert.deepEqual(imageConversion(photosOnly, 'image/avif', 500), { type: 'image/png' });
   assert.deepEqual(imageConversion(jpegOrFile, 'image/png', 500), { type: 'image/jpeg' }, 'a PNG would only go as a file');
   assert.equal(imageConversion(jpegOrFile, 'image/jpeg', 500), undefined);
-  // Too large: a JPEG within the limit (a big screenshot, or a big JPEG redrawn smaller).
-  assert.deepEqual(imageConversion(photosOnly, 'image/png', 5000), { type: 'image/jpeg', maxBytes: 1000 });
-  assert.deepEqual(imageConversion(photosOnly, 'image/jpeg', 5000), { type: 'image/jpeg', maxBytes: 1000 });
+  // Too large: not converted here (shrinking loses quality: offered by the composer, oversizedImage).
+  assert.equal(imageConversion(photosOnly, 'image/png', 5000), undefined);
+  assert.equal(imageConversion(photosOnly, 'image/jpeg', 5000), undefined);
   // Not for: GIF (an animation would become a still), other files, SVG, HEIC (browsers cannot decode it), or a
   // network that takes no files.
   assert.equal(imageConversion(photosOnly, 'image/gif', 500), undefined);
@@ -71,11 +76,11 @@ test('imageConversion: refused or file-only pictures become PNG (else JPEG) wher
 });
 
 // A canvas that answers `bytes` per type (redraw.ts in the browser), and records what it was asked.
-const asked: { type: string; maxBytes?: number }[] = [];
+const asked: { type: string }[] = [];
 const canvasOf =
   (bytes: Partial<Record<string, Uint8Array>>): Redraw =>
-  async (_file, type, maxBytes) => {
-    asked.push({ type, ...(maxBytes ? { maxBytes } : {}) });
+  async (_file, type) => {
+    asked.push({ type });
     return new Blob([bytes[type] ?? (type === 'image/png' ? PNG : JPEG)], { type });
   };
 const redrawTo = canvasOf({});
@@ -110,21 +115,81 @@ test('prepareFile: a refused picture re-encoded when the browser can; left as it
   assert.equal(await prepareFile(gif, photosOnly, redrawTo), gif);
 });
 
-test('prepareFile: a picture too large for the network becomes a JPEG within the limit; the plan is made on what comes out', async () => {
+test('prepareFile: a picture only too large for the network is left as it is (the composer offers to shrink it)', async () => {
   const big = new File([PNG, new Uint8Array(4000)], 'Screenshot.png', { type: 'image/png' });
   asked.length = 0;
-  const jpg = await prepareFile(big, photosOnly, redrawTo);
-  assert.deepEqual([jpg.name, jpg.type, jpg.size], ['Screenshot.jpg', 'image/jpeg', JPEG.length]);
-  assert.deepEqual(asked, [{ type: 'image/jpeg', maxBytes: 1000 }]);
-  assert.equal(attachmentPlanFor(photosOnly, jpg.type, jpg.size).ok, true);
-  // A BMP whose PNG is too large: then a JPEG.
-  asked.length = 0;
+  assert.equal(await prepareFile(big, photosOnly, redrawTo), big);
+  assert.deepEqual(asked, [], 'nothing redrawn');
+  assert.equal(attachmentPlanFor(photosOnly, big.type, big.size).maxSize, 1000);
+  // A BMP whose PNG is too large: converted (lossless), then offered like any oversized picture.
   const bmp = new File([BMP], 'scan.bmp', { type: 'image/bmp' });
-  const twice = await prepareFile(bmp, photosOnly, canvasOf({ 'image/png': new Uint8Array(2000) }));
-  assert.deepEqual([twice.name, twice.type], ['scan.jpg', 'image/jpeg']);
-  assert.deepEqual(asked, [{ type: 'image/png', maxBytes: 1000 }, { type: 'image/jpeg', maxBytes: 1000 }]);
-  // Nothing fits: the original, which the plan refuses for its size (with the limit shown).
-  const kept = await prepareFile(big, photosOnly, cannot);
-  assert.equal(kept, big);
-  assert.equal(attachmentPlanFor(photosOnly, kept.type, kept.size).maxSize, 1000);
+  const png = await prepareFile(bmp, photosOnly, canvasOf({ 'image/png': new Uint8Array(2000) }));
+  assert.deepEqual([png.name, png.type, png.size], ['scan.png', 'image/png', 2000]);
+  assert.deepEqual(oversizedImage(photosOnly, png.type, png.size), { shrink: { maxBytes: 1000, pngMaxBytes: 1000 } });
+});
+
+test('nameFor: a converted name has no control characters or path separators', () => {
+  assert.equal(nameFor('a/b\\c\u0000d.png', 'image/jpeg', true), 'a_b_c_d.jpg');
+  assert.equal(nameFor(`${'x'.repeat(300)}.png`, 'image/jpeg', true).length, 204);
+});
+
+test('oversizedImage: what can be done with a picture too large for the network', () => {
+  // Fits, or not a picture: nothing.
+  assert.equal(oversizedImage(photosOnly, 'image/jpeg', 500), undefined);
+  assert.equal(oversizedImage(photosOnly, 'application/pdf', 5000), undefined);
+  assert.equal(oversizedImage(undefined, 'image/jpeg', 5e9), undefined, 'no capabilities known: no limit');
+  // A JPEG or a photo without transparency: a JPEG within the JPEG limit.
+  assert.deepEqual(oversizedImage(photosOnly, 'image/jpeg', 5000), { shrink: { maxBytes: 1000 } });
+  // PNG / WebP may have transparency: a PNG within the limit is tried first where PNG pictures are taken.
+  assert.deepEqual(oversizedImage(photosOnly, 'image/png', 5000), { shrink: { maxBytes: 1000, pngMaxBytes: 1000 } });
+  assert.deepEqual(oversizedImage(photosOnly, 'image/webp', 5000), { shrink: { maxBytes: 1000, pngMaxBytes: 1000 } });
+  const jpegOnly: AttachmentCaps = { attachments: { 'm.image': { mimeTypes: { 'image/jpeg': 1, 'image/png': 1 }, maxSize: 1000 } } };
+  const noPng: AttachmentCaps = { attachments: { 'm.image': { mimeTypes: { 'image/jpeg': 1, 'image/webp': 1 }, maxSize: 3000 } } };
+  assert.deepEqual(oversizedImage(jpegOnly, 'image/png', 5000), { shrink: { maxBytes: 1000, pngMaxBytes: 1000 } });
+  assert.deepEqual(oversizedImage(noPng, 'image/webp', 5000), { shrink: { maxBytes: 3000 } }, 'no PNG pictures: JPEG on white');
+  // An animated GIF: never (it would become a still), said as such.
+  assert.deepEqual(oversizedImage(photosOnly, 'image/gif', 5000), undefined, 'a GIF the network refuses anyway: "type not supported"');
+  const gifs: AttachmentCaps = { attachments: { 'm.image': { mimeTypes: { 'image/*': 1 }, maxSize: 1000 } } };
+  assert.deepEqual(oversizedImage(gifs, 'image/gif', 5000), { gif: true });
+  // Videos, files, SVG, HEIC: never.
+  const any: AttachmentCaps = { attachments: { 'm.image': { mimeTypes: { 'image/*': 1 }, maxSize: 1000 }, 'm.video': { mimeTypes: { 'video/*': 1 }, maxSize: 1000 }, 'm.file': { mimeTypes: { '*/*': 1 }, maxSize: 1000 } } };
+  assert.equal(oversizedImage(any, 'video/mp4', 5000), undefined);
+  assert.equal(oversizedImage(any, 'application/zip', 5000), undefined);
+  assert.equal(oversizedImage(any, 'image/svg+xml', 5000), undefined);
+  assert.equal(oversizedImage(any, 'image/heic', 5000), undefined);
+  // A network that takes no JPEG pictures: nothing to make.
+  const pngOnly: AttachmentCaps = { attachments: { 'm.image': { mimeTypes: { 'image/png': 1 }, maxSize: 1000 } } };
+  assert.equal(oversizedImage(pngOnly, 'image/png', 5000), undefined);
+});
+
+test('typeFor: the bytes win over a missing or contradicted picture type, never over another kind of file', () => {
+  const TIFF = new TextEncoder().encode('II*\x00\x08\x00\x00\x00');
+  const HEIC = new TextEncoder().encode('\x00\x00\x00\x18ftypheic\x00\x00');
+  assert.equal(typeFor('', PNG), 'image/png');
+  assert.equal(typeFor('application/octet-stream', TIFF), 'image/tiff');
+  assert.equal(typeFor('image/jpeg', HEIC), 'image/heic'); // a HEIC named .jpg
+  assert.equal(typeFor('image/png', TIFF), 'image/tiff');
+  assert.equal(typeFor('IMAGE/JPEG', JPEG), 'image/jpeg');
+  assert.equal(typeFor('image/x-icon', new Uint8Array([0, 0, 1, 0])), 'image/x-icon'); // not sniffed: kept
+  assert.equal(typeFor('application/pdf', PNG), 'application/pdf'); // not a picture type: kept
+});
+
+test('prepareFile: a file the browser cannot read throws UnreadableFile with its type (nothing uploaded)', async () => {
+  const cannot: Redraw = async () => null;
+  const locked = new File([JPEG], 'IMG_0420.jpeg', { type: 'image/jpeg' });
+  // As Chromium gives a clipboard file it may not open (a photo of the Photos library): every read fails.
+  Object.defineProperty(locked, 'slice', {
+    value: () => ({ arrayBuffer: () => Promise.reject(new DOMException('The requested file could not be read.', 'NotReadableError')) }),
+  });
+  await assert.rejects(prepareFile(locked, photosOnly, cannot), (e) => e instanceof UnreadableFile && e.type === 'image/jpeg');
+});
+
+test('prepareFile: a TIFF the browser cannot redraw stays a TIFF (the composer says why)', async () => {
+  const TIFF = new TextEncoder().encode('II*\x00\x08\x00\x00\x00');
+  const cannot: Redraw = async () => null;
+  const pasted = new File([TIFF], '', { type: 'image/tiff' });
+  const out = await prepareFile(pasted, photosOnly, cannot);
+  assert.equal(out.type, 'image/tiff');
+  assert.equal(out.name, 'image.tiff');
+  assert.deepEqual(attachmentPlanFor(photosOnly, out.type, out.size), { ok: false, caption: false });
 });

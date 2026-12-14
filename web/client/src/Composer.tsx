@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { MAX_UPLOAD_BYTES, upload } from './endpoints';
 import { attachmentPlan, canAttach } from './caps';
-import { prepareFile } from './attachprep';
+import { useQueryClient } from '@tanstack/react-query';
+import { nameFor, prepareFile, UnreadableFile } from './attachprep';
+import { formatName, MAYBE_UNDECODABLE, resolvePaste, type PasteNote } from './pastepick';
+import { decodes, pasteEnv } from './decodable';
 import { redraw } from './redraw';
+import { oversizedImage, type ShrinkTarget } from '../../server/attachplan';
+import { oversizedAction, type Size } from './shrink';
+import { shrinkImage } from './shrinkrun';
+import { prefsNow, setPrefs } from './prefs';
 import { fileSize } from './format';
 import { localized, t as tr, useT } from './i18n';
 import { drafts, type Draft } from './drafts';
@@ -14,12 +21,26 @@ import type { Chat, UploadResult } from './types';
 import type { ComposerApi, ComposerNetwork, ComposerSlots, RewriteNote } from './extension';
 import type { ModuleInfo } from '../../server/extension';
 import { useDismiss } from './dismiss';
+import { EmojiPicker } from './EmojiPicker';
+import { recentEmoji, rememberEmoji } from './emoji';
+import { insertAt } from './insert';
 import { Lazy } from './lazy';
-import { FormatBar, FormatHelp, MarkdownPreview, previewOn, useFormatter } from './formatting';
+import { FormatBar, FormatHelp, MarkdownPreview, previewOn, syncPreview, useFormatter } from './formatting';
 import { showsAny } from './textformat';
 
 const PREVIEWABLE = /^image\/(jpeg|png|gif|webp|avif)$/;
 const MAX_TRAY = 10;
+
+/** A photo too large for the chat's network (shrink.ts): offered, being reduced, reduced, or not possible. */
+export interface TrayShrink {
+  state: 'offer' | 'working' | 'done' | 'failed';
+  target: ShrinkTarget;
+  /** Reduced without being asked (Settings → General: automatically). */
+  auto?: boolean;
+  /** Pixels before and after (state 'done'). */
+  from?: Size;
+  to?: Size;
+}
 
 export interface TrayItem {
   key: string;
@@ -32,9 +53,14 @@ export interface TrayItem {
   asFile?: boolean;
   caption: boolean;
   abort?: () => void;
+  shrink?: TrayShrink;
+  /** Pasted, not readable or decodable here, and the clipboard did not give its PNG instead (pastepick.ts). */
+  pasteNote?: PasteNote;
 }
 
 let seq = 0;
+
+const dims = (s: Size) => `${s.width}×${s.height}`;
 
 /** Files attached in the composer; uploads start as soon as a file is added. */
 export function useTray(chat: Chat | undefined) {
@@ -43,37 +69,26 @@ export function useTray(chat: Chat | undefined) {
   live.current = items;
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  const qc = useQueryClient();
+  // The item whose "Reduce size" waits for the one-time explanation (ShrinkDialog).
+  const [asking, setAsking] = useState<string>();
 
-  const patch = (key: string, p: Partial<TrayItem>) =>
-    setItems((list) => list.map((x) => (x.key === key ? { ...x, ...p } : x)));
+  // `live` follows at once (not at the next render): what runs right after a patch reads it.
+  const patch = (key: string, p: Partial<TrayItem>) => {
+    const apply = (list: TrayItem[]) => list.map((x) => (x.key === key ? { ...x, ...p } : x));
+    live.current = apply(live.current);
+    setItems(apply);
+  };
 
   // Items removed (or sent, or the tray gone) while their file was being prepared: never uploaded.
   const gone = useRef(new Set<string>());
 
-  /** Readies the file for the chat's network (attachprep.ts), plans it, then uploads it to the chat's connector. */
-  const start = useCallback(async (item: TrayItem) => {
-    const { key, file: original } = item;
+  /** Uploads a file ready for the chat's network (planned: it fits) to the chat's connector. */
+  const send = useCallback((key: string, file: File) => {
     const t = tr().composer;
     const chat = chatRef.current;
-    const file = await prepareFile(original, chat?.capabilities, redraw).catch(() => null);
-    if (gone.current.has(key)) return;
-    if (!file) {
-      patch(key, { status: 'error', error: t.uploadFailed });
-      return;
-    }
-    const plan = attachmentPlan(chat, file.type, file.size);
-    const ready: Partial<TrayItem> = { file, caption: plan.caption, asFile: plan.asFile };
-    if (file !== original) {
-      if (item.previewURL) URL.revokeObjectURL(item.previewURL);
-      ready.previewURL = PREVIEWABLE.test(file.type) ? URL.createObjectURL(file) : undefined;
-    }
-    if (!plan.ok) {
-      const error = plan.maxSize ? t.tooLargeNetwork(fileSize(plan.maxSize)) : t.typeUnsupported;
-      patch(key, { ...ready, status: 'error', error });
-      return;
-    }
     const job = upload(file, (f) => patch(key, { progress: f }), chat?.id);
-    patch(key, { ...ready, abort: job.abort });
+    patch(key, { abort: job.abort });
     job.promise.then(
       (result) => patch(key, { status: 'done', progress: 1, result, abort: undefined }),
       (e: unknown) => {
@@ -87,16 +102,149 @@ export function useTray(chat: Chat | undefined) {
     );
   }, []);
 
+  /**
+   * Makes an oversized photo fit (shrink.ts, off the page), then uploads what comes out: only re-encoded pixels, of
+   * the type the encoder really gave, named after it, planned again (the network's limit checked on the result).
+   */
+  const reduce = useCallback(
+    async (key: string, auto = false) => {
+      const it = live.current.find((x) => x.key === key);
+      if (!it?.shrink || it.shrink.state === 'working' || it.shrink.state === 'done') return;
+      const t = tr().composer;
+      const { target } = it.shrink;
+      const job = shrinkImage(it.file, { maxBytes: target.maxBytes, pngMaxBytes: target.pngMaxBytes }, (f) => patch(key, { progress: f }));
+      patch(key, { status: 'uploading', progress: 0, error: undefined, abort: job.abort, shrink: { ...it.shrink, state: 'working', auto } });
+      const r = await job.promise;
+      if (gone.current.has(key)) return;
+      const max = fileSize(target.maxBytes);
+      const failed = (error: string) => patch(key, { status: 'error', error, abort: undefined, progress: 0, shrink: { target, state: 'failed' } });
+      if (!r.ok) {
+        // Not a picture this browser reads: no thumbnail (it would be broken), and the type for diagnosis.
+        if ((r.reason === 'decode' || r.reason === 'unreadable') && it.previewURL) {
+          URL.revokeObjectURL(it.previewURL);
+          patch(key, { previewURL: undefined });
+        }
+        const denied = it.pasteNote === 'denied';
+        return failed(
+          r.reason === 'no-fit'
+            ? t.shrinkNoFit(max)
+            : r.reason === 'too-big'
+              ? t.shrinkTooBig
+              : r.reason === 'unreadable'
+                ? t.unreadable(it.file.type, denied)
+                : r.reason === 'decode'
+                  ? t.shrinkDecode(it.file.type)
+                  : t.shrinkFailed,
+        );
+      }
+      const file = new File([r.blob], nameFor(it.file.name, r.type, true), { type: r.type, lastModified: it.file.lastModified });
+      const plan = attachmentPlan(chatRef.current, file.type, file.size);
+      if (!plan.ok || file.size > (r.type === 'image/png' ? (target.pngMaxBytes ?? target.maxBytes) : target.maxBytes)) return failed(t.shrinkNoFit(max));
+      if (it.previewURL) URL.revokeObjectURL(it.previewURL);
+      patch(key, {
+        file,
+        previewURL: URL.createObjectURL(file),
+        caption: plan.caption,
+        asFile: plan.asFile,
+        progress: 0,
+        abort: undefined,
+        shrink: { target, state: 'done', auto, from: { width: r.srcWidth, height: r.srcHeight }, to: { width: r.width, height: r.height } },
+      });
+      send(key, file);
+    },
+    [send],
+  );
+
+  /** Readies the file for the chat's network (attachprep.ts), plans it, then uploads it to the chat's connector. */
+  const start = useCallback(
+    async (item: TrayItem) => {
+      const { key, file: original } = item;
+      const t = tr().composer;
+      const chat = chatRef.current;
+      const denied = item.pasteNote === 'denied';
+      /** Refused as a picture this browser cannot show: its thumbnail (broken) dropped. */
+      const unshown = (error: string, p: Partial<TrayItem> = {}) => {
+        const url = live.current.find((x) => x.key === key)?.previewURL;
+        if (url) URL.revokeObjectURL(url);
+        patch(key, { ...p, previewURL: undefined, status: 'error', error });
+      };
+      let file: File | null;
+      try {
+        file = await prepareFile(original, chat?.capabilities, redraw);
+      } catch (e) {
+        file = null;
+        if (!gone.current.has(key) && e instanceof UnreadableFile) return unshown(t.unreadable(original.type, denied));
+      }
+      if (gone.current.has(key)) return;
+      if (!file) {
+        patch(key, { status: 'error', error: t.uploadFailed });
+        return;
+      }
+      const plan = attachmentPlan(chat, file.type, file.size);
+      const ready: Partial<TrayItem> = { file, caption: plan.caption, asFile: plan.asFile };
+      if (file !== original) {
+        if (item.previewURL) URL.revokeObjectURL(item.previewURL);
+        ready.previewURL = PREVIEWABLE.test(file.type) ? URL.createObjectURL(file) : undefined;
+      }
+      // A TIFF or a HEIC this browser does not decode, which the network does not take as it is: neither converted
+      // nor reduced here (the browser cannot draw it), so say what to do instead of a vaguer refusal.
+      if (!plan.ok && MAYBE_UNDECODABLE.test(file.type) && !(await decodes(file.type))) {
+        if (gone.current.has(key)) return;
+        return unshown(t.undecodable(formatName(file.type), file.type, denied), { file, caption: plan.caption, asFile: plan.asFile });
+      }
+      if (!plan.ok) {
+        const max = plan.maxSize ? fileSize(plan.maxSize) : '';
+        const over = plan.maxSize ? oversizedImage(chat?.capabilities, file.type, file.size) : undefined;
+        if (over && 'shrink' in over) {
+          patch(key, { ...ready, status: 'error', error: t.tooLargeNetwork(max), shrink: { state: 'offer', target: over.shrink } });
+          const prefs = await prefsNow(qc);
+          if (!gone.current.has(key) && oversizedAction(prefs.oversizedPhotos).auto) void reduce(key, true);
+          return;
+        }
+        const error = over && 'gif' in over ? t.tooLargeGif(max) : plan.maxSize ? t.tooLargeNetwork(max) : t.typeUnsupported;
+        patch(key, { ...ready, status: 'error', error });
+        return;
+      }
+      patch(key, ready);
+      send(key, file);
+    },
+    [qc, reduce, send],
+  );
+
+  /** "Reduce size" on a chip: at once, or after the one-time explanation while no choice was ever made. */
+  const offerShrink = useCallback(
+    async (key: string) => {
+      const prefs = await prefsNow(qc);
+      if (oversizedAction(prefs.oversizedPhotos).confirm) setAsking(key);
+      else void reduce(key);
+    },
+    [qc, reduce],
+  );
+
+  /** The explanation's answer: reduce this one (and maybe never ask again), or every one from now on, or nothing. */
+  const answer = useCallback(
+    (choice: 'once' | 'always' | 'cancel', dontAsk: boolean) => {
+      const key = asking;
+      setAsking(undefined);
+      if (!key || choice === 'cancel') return;
+      if (choice === 'always' || dontAsk) void setPrefs(qc, { oversizedPhotos: choice === 'always' ? 'auto' : 'ask' }).catch(() => {});
+      void reduce(key);
+      // Every other photo of the tray waiting for it, too, when they are now reduced automatically.
+      if (choice === 'always') for (const x of live.current) if (x.key !== key && x.shrink?.state === 'offer') void reduce(x.key, true);
+    },
+    [asking, qc, reduce],
+  );
+
   // Picked, dropped or pasted: one path for all three.
   const add = useCallback(
-    (files: Iterable<File>) => {
+    (files: Iterable<File>, notes?: Map<File, PasteNote>) => {
       const added: TrayItem[] = [];
       const t = tr().composer;
       const accepts = canAttach(chatRef.current);
       for (const file of files) {
         if (live.current.length + added.length >= MAX_TRAY) break;
         const key = `att-${Date.now()}-${seq++}`;
-        const base: TrayItem = { key, file, progress: 0, status: 'uploading', caption: false };
+        const base: TrayItem = { key, file, progress: 0, status: 'uploading', caption: false, pasteNote: notes?.get(file) };
         if (PREVIEWABLE.test(file.type)) base.previewURL = URL.createObjectURL(file);
         if (file.size === 0) {
           added.push({ ...base, status: 'error', error: t.emptyFile });
@@ -112,7 +260,10 @@ export function useTray(chat: Chat | undefined) {
         }
         added.push(base);
       }
-      if (added.length) setItems((list) => [...list, ...added]);
+      if (added.length) {
+        live.current = [...live.current, ...added];
+        setItems((list) => [...list, ...added]);
+      }
       for (const it of added) if (it.status === 'uploading') void start(it);
     },
     [start],
@@ -124,6 +275,7 @@ export function useTray(chat: Chat | undefined) {
     it?.abort?.();
     if (it?.previewURL) URL.revokeObjectURL(it.previewURL);
     setItems((list) => list.filter((x) => x.key !== key));
+    setAsking((k) => (k === key ? undefined : k));
   }, []);
 
   /** Empties the tray; preview URLs of sent items are handed over to the outgoing store. */
@@ -133,6 +285,7 @@ export function useTray(chat: Chat | undefined) {
     for (const x of live.current) if (x.status !== 'done' && x.previewURL) URL.revokeObjectURL(x.previewURL);
     live.current.forEach((x) => x.abort?.());
     setItems([]);
+    setAsking(undefined);
     return done;
   }, []);
 
@@ -147,7 +300,7 @@ export function useTray(chat: Chat | undefined) {
     [],
   );
 
-  return { items, add, remove, take };
+  return { items, add, remove, take, offerShrink, asking: items.find((x) => x.key === asking), answer };
 }
 
 export type Tray = ReturnType<typeof useTray>;
@@ -171,12 +324,12 @@ export function autosize(el: HTMLTextAreaElement): void {
   el.style.overflowY = needed > max + 1 ? 'auto' : 'hidden';
 }
 
-function Progress({ value }: { value: number }) {
+function Progress({ value, size = 36 }: { value: number; size?: number }) {
   const t = useT();
   const r = 14;
   const c = 2 * Math.PI * r;
   return (
-    <svg className="tray-progress" viewBox="0 0 36 36" width="36" height="36" aria-label={t.composer.progress(Math.round(value * 100))} role="img">
+    <svg className="tray-progress" viewBox="0 0 36 36" width={size} height={size} aria-label={t.composer.progress(Math.round(value * 100))} role="img">
       <circle cx="18" cy="18" r={r} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
       <circle
         cx="18" cy="18" r={r} fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"
@@ -186,34 +339,114 @@ function Progress({ value }: { value: number }) {
   );
 }
 
+/** What a chip says beside its picture (an error, an offer to reduce, a reduction and its result), or nothing. */
+function noteOf(it: TrayItem, t: ReturnType<typeof useT>): { text: string; sub?: string; offer?: boolean; busy?: boolean; title?: string } | undefined {
+  const s = it.shrink;
+  if (s?.state === 'working') return { text: t.composer.shrinking, busy: true };
+  if (s?.state === 'done' && s.from && s.to) {
+    // Reduced, then its upload failed: why it was not sent comes first (and in the tooltip).
+    if (it.status === 'error') return { text: it.error ?? t.composer.uploadFailed, sub: `${dims(s.from)} → ${dims(s.to)}` };
+    const size = fileSize(it.file.size);
+    return { text: s.auto ? t.composer.shrunkAuto(size) : t.composer.shrunk(size), sub: `${dims(s.from)} → ${dims(s.to)}`, busy: it.status === 'uploading', title: t.composer.shrunkNote };
+  }
+  if (it.status === 'error') return { text: it.error ?? t.composer.uploadFailed, offer: s?.state === 'offer' };
+  return undefined;
+}
+
 function TrayView({ tray }: { tray: Tray }) {
   const t = useT();
   if (!tray.items.length) return null;
   return (
     <div className="tray" aria-label={t.composer.attachments} data-testid="tray">
-      {tray.items.map((it) => (
-        <div key={it.key} className={`tray-item ${it.status}`} title={it.error ?? it.file.name} data-testid="tray-item" data-status={it.status}>
-          {it.previewURL ? (
-            <img src={it.previewURL} alt="" className="tray-thumb" />
-          ) : (
-            <span className="tray-file">
-              <span aria-hidden="true">📎</span>
-              <span className="tray-name">{it.file.name || t.common.file}</span>
-              <span className="tray-size">{fileSize(it.file.size)}</span>
-            </span>
-          )}
-          {it.status === 'uploading' && (
-            <span className="tray-overlay">
-              <Progress value={it.progress} />
-            </span>
-          )}
-          {it.status === 'error' && <span className="tray-overlay tray-error">{it.error}</span>}
-          <button type="button" className="tray-remove" aria-label={it.status === 'uploading' ? t.composer.cancelUpload : t.composer.remove} data-testid="tray-remove" onClick={() => tray.remove(it.key)}>
-            ×
-          </button>
-        </div>
-      ))}
+      {tray.items.map((it) => {
+        const note = noteOf(it, t);
+        return (
+          <div
+            key={it.key}
+            className={`tray-item ${it.status}${note ? ' noted' : ''}`}
+            title={note?.title ?? it.error ?? it.file.name}
+            data-testid="tray-item"
+            data-status={it.status}
+            data-shrink={it.shrink?.state}
+          >
+            {it.previewURL ? (
+              <img src={it.previewURL} alt="" className="tray-thumb" />
+            ) : note ? (
+              <span className="tray-icon" aria-hidden="true" data-testid="tray-icon">
+                {it.file.type.startsWith('image/') ? '🖼️' : '📎'}
+              </span>
+            ) : (
+              <span className="tray-file">
+                <span aria-hidden="true">📎</span>
+                <span className="tray-name">{it.file.name || t.common.file}</span>
+                <span className="tray-size">{fileSize(it.file.size)}</span>
+              </span>
+            )}
+            {it.status === 'uploading' && !note && (
+              <span className="tray-overlay">
+                <Progress value={it.progress} />
+              </span>
+            )}
+            {note && (
+              <span className="tray-note" data-testid="tray-note">
+                {!it.previewURL && <span className="tray-name">{it.file.name || t.common.file}</span>}
+                <span className="tray-note-text" role={it.status === 'error' ? 'alert' : undefined}>
+                  {note.busy && <Progress value={it.progress} size={16} />}
+                  {note.text}
+                </span>
+                {note.sub && <span className="tray-note-sub">{note.sub}</span>}
+                {note.offer && (
+                  <button type="button" className="tray-action" data-testid="tray-shrink" onClick={() => void tray.offerShrink(it.key)}>
+                    {t.composer.shrink}
+                  </button>
+                )}
+              </span>
+            )}
+            <button type="button" className="tray-remove" aria-label={it.status === 'uploading' ? t.composer.cancelUpload : t.composer.remove} data-testid="tray-remove" onClick={() => tray.remove(it.key)}>
+              ×
+            </button>
+          </div>
+        );
+      })}
+      {tray.asking?.shrink && <ShrinkDialog max={fileSize(tray.asking.shrink.target.maxBytes)} onAnswer={tray.answer} />}
     </div>
+  );
+}
+
+/** The one-time explanation before a first reduction (no choice made yet in Settings → General). */
+function ShrinkDialog({ max, onAnswer }: { max: string; onAnswer: (choice: 'once' | 'always' | 'cancel', dontAsk: boolean) => void }) {
+  const t = useT();
+  const ref = useRef<HTMLDialogElement>(null);
+  const [dontAsk, setDontAsk] = useState(false);
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+  const cancel = () => onAnswer('cancel', false);
+  return (
+    <dialog ref={ref} className="confirm shrink-dialog" aria-labelledby="shrink-title" data-testid="shrink-dialog" onCancel={cancel} onClose={cancel}>
+      <h2 id="shrink-title" className="shrink-title">
+        {t.composer.shrinkTitle}
+      </h2>
+      <p>{t.composer.shrinkExplain(max)}</p>
+      <p className="confirm-sub">{t.composer.shrinkLocal}</p>
+      <label className="shrink-dontask">
+        <input type="checkbox" checked={dontAsk} data-testid="shrink-dontask" onChange={(e) => setDontAsk(e.target.checked)} />
+        {t.composer.shrinkDontAsk}
+      </label>
+      <p className="confirm-sub">{t.composer.shrinkLater}</p>
+      <div className="confirm-actions">
+        <button type="button" className="text-btn" data-testid="shrink-cancel" onClick={cancel}>
+          {t.common.cancel}
+        </button>
+        <button type="button" className="text-btn" data-testid="shrink-always" onClick={() => onAnswer('always', true)}>
+          {t.composer.shrinkAlways}
+        </button>
+        <button type="button" className="text-btn primary" data-testid="shrink-once" onClick={() => onAnswer('once', dontAsk)} autoFocus>
+          {t.composer.shrinkOnce}
+        </button>
+      </div>
+    </dialog>
   );
 }
 
@@ -321,6 +554,7 @@ export function Composer({
   const [text, setText] = useState(initial.current?.text ?? '');
   const [mentions, setMentions] = useState<Mention[]>(initial.current?.mentions ?? []);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [touch] = useState(coarsePointer);
@@ -373,6 +607,7 @@ export function Composer({
     const el = ref.current;
     if (!el) return;
     autosize(el);
+    syncPreview(el, previewRef.current);
   }, [text]);
   // The field's width changes with the buttons around it (typing, chevron, rotation): fit its height again.
   useEffect(() => {
@@ -383,6 +618,7 @@ export function Composer({
       if (el.clientWidth === w) return;
       w = el.clientWidth;
       autosize(el);
+      syncPreview(el, previewRef.current);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -451,6 +687,8 @@ export function Composer({
   const report = useCallback((id: string, ok: boolean) => setAvailable((a) => (a[id] === ok ? a : { ...a, [id]: ok })), []);
   const augs = parts.filter((a) => !a.composer!.useAvailable || available[a.id]);
   const [aiMenu, setAiMenu] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const closeEmoji = useCallback(() => setEmojiOpen(false), []);
   // A rewrite under way (the field is read-only), or a task (it stays editable): its line under the field.
   const [working, setWorking] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
@@ -589,14 +827,18 @@ export function Composer({
   };
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...e.clipboardData.files];
+    // Every file the paste offers (its items: a picture may be there in several representations), else its files.
+    const dt = e.clipboardData;
+    const fromItems = [...dt.items].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter((f): f is File => !!f);
+    const files = fromItems.length >= dt.files.length ? fromItems : [...dt.files];
     if (disabled) return;
     if (!files.length) {
       fmt.onPaste(e);
       return;
     }
     e.preventDefault();
-    tray.add(files);
+    // The ones this browser reads and decodes; the clipboard asked again for a PNG when none is (pastepick.ts).
+    void resolvePaste(files, pasteEnv).then(({ files, notes }) => tray.add(files, notes));
   };
 
   const pick = (input: HTMLInputElement | null) => {
@@ -735,6 +977,20 @@ export function Composer({
   }, [toolsKey, toolsIn]);
   const showAssist = augs.length > 0 && toolsIn && !!draftKey && !disabled;
   const showMic = !!voiceType && !disabled && !text.trim() && !ready && !uploading;
+  // An emoji from the picker, in place of the selection (the field keeps its selection while the picker has the
+  // focus); the picker stays open for the next one, the field gets the focus back.
+  const insertEmoji = (e: string) => {
+    const el = ref.current;
+    const cur = el?.value ?? text;
+    const out = insertAt(cur, el?.selectionStart ?? cur.length, el?.selectionEnd ?? cur.length, e);
+    if (maxLength !== undefined && out.text.length > maxLength) return;
+    setText(out.text);
+    rememberEmoji(e);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(out.caret, out.caret);
+    });
+  };
   const preview = previewOn(network?.formatting) && !disabled;
   const plainNet = network && !showsAny(network.formatting);
   const docked = !disabled && !aiBusy && (barOpen || (touch && hasSel));
@@ -825,10 +1081,36 @@ export function Composer({
             A<small>a</small>
           </span>
         </button>
+        {!touch && (
+          // Desktop only: a phone's keyboard has its own emoji.
+          <button
+            type="button"
+            className={`icon-btn attach-btn emoji-toggle${emojiOpen ? ' on' : ''}`}
+            aria-label={t.composer.emoji}
+            title={t.composer.emoji}
+            aria-expanded={emojiOpen}
+            aria-haspopup="dialog"
+            data-testid="emoji-toggle"
+            disabled={disabled || aiBusy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setTools(false);
+              setEmojiOpen((v) => !v);
+            }}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="M8 14.5a4.6 4.6 0 0 0 8 0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              <circle cx="9" cy="10" r="1.3" fill="currentColor" />
+              <circle cx="15" cy="10" r="1.3" fill="currentColor" />
+            </svg>
+          </button>
+        )}
+        {emojiOpen && !touch && !disabled && <ComposerEmoji onPick={insertEmoji} onClose={() => { closeEmoji(); ref.current?.focus(); }} />}
         <input ref={fileRef} type="file" multiple hidden data-testid="file-input" onChange={(e) => pick(e.currentTarget)} />
         <input ref={cameraRef} type="file" accept="image/*,video/*" capture="environment" hidden onChange={(e) => pick(e.currentTarget)} />
         <div className={`field-wrap${showAssist ? ' with-assist' : ''}`}>
-          {preview && <MarkdownPreview field={ref} text={text} formatting={network?.formatting} />}
+          {preview && <MarkdownPreview field={ref} layer={previewRef} text={text} formatting={network?.formatting} />}
           {hasSel && !touch && !barOpen && !disabled && !aiBusy && <FormatBar field={ref} fmt={fmt} network={network} docked={false} />}
           <textarea
             ref={ref}
@@ -978,6 +1260,20 @@ export function AiMenu({ api, parts, onClose, toggle = '[data-testid=assist-btn]
             </Lazy>
           );
         })}
+    </div>
+  );
+}
+
+/** The composer's emoji picker, over the field: stays open between picks; Escape or a click outside closes it. */
+function ComposerEmoji({ onPick, onClose }: { onPick: (e: string) => void; onClose: () => void }) {
+  const t = useT();
+  const box = useRef<HTMLDivElement>(null);
+  // Read once: the list does not reorder under the pointer while picking several.
+  const [recent] = useState(recentEmoji);
+  useDismiss(box, '[data-testid=emoji-toggle]', onClose);
+  return (
+    <div ref={box} className="composer-emoji" role="dialog" aria-label={t.composer.emoji} data-testid="composer-emoji">
+      <EmojiPicker recent={recent.slice(0, 16)} onPick={onPick} itemLabel={t.composer.insertEmoji} className="picker composer-picker" autoFocus />
     </div>
   );
 }

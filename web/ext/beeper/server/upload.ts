@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isMime, log, MAX_UPLOAD_BYTES, sanitizeFileName, type UploadOutcome } from '#core/sdk.js';
-import { upstreamToken, upstreamUrl } from './upstream.js';
+import { notifyUnauthorized, upstreamToken, upstreamUrl } from './upstream.js';
 
 // Uploads to /v1/assets/upload (moved from the core's upload.ts, which keeps POST /api/upload: its rate limit,
 // length checks and concurrency): the file is streamed into a multipart request, never buffered.
@@ -66,6 +66,14 @@ export function streamUpload(
   { body, size, name, mime }: { body: ReadableStream<Uint8Array>; size: number; name?: string; mime?: string },
   signal: AbortSignal,
 ): Promise<Result> {
+  // Signed out (no token works now): the refusal the other calls give, not an error of the upload.
+  let token: string;
+  try {
+    token = upstreamToken();
+  } catch {
+    body.cancel().catch(() => {});
+    return Promise.resolve({ status: 502, body: { error: 'beeper_signed_out' } });
+  }
   const boundary = `----klatchly${randomBytes(18).toString('hex')}`;
   let head = '';
   if (name) head += field(boundary, 'fileName', name);
@@ -90,7 +98,7 @@ export function streamUpload(
     const req = doRequest(url, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${upstreamToken()}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
         'Content-Length': String(headBuf.length + size + tailBuf.length),
       },
@@ -117,6 +125,7 @@ export function streamUpload(
         log('upload', 'upstream rejected file');
         return done({ status: 422, body: { error: 'rejected' } });
       }
+      if (status === 401) notifyUnauthorized();
       log('upload', 'upstream error', { status });
       done({ status: status === 400 || status === 413 || status === 422 ? 422 : 502, body: { error: 'upstream' } });
     });
