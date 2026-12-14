@@ -10,7 +10,7 @@ ARG KLATCHLY_GID=10001
 # Empty unless replaced by --build-context extra=… (its content lands in ext/, over the packages of the tree).
 FROM scratch AS extra
 
-FROM node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS build
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
