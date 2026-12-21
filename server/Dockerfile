@@ -20,7 +20,7 @@ ARG BEEPER_FEED=https://api.beeper.com/desktop/update-feed.json?bundleID=com.aut
 ARG KLATCHLY_UID=10001
 ARG KLATCHLY_GID=10001
 
-FROM python:3.12.16-slim-trixie@sha256:962f801b08c870ac2a51b72bf02dae38c9a4162319e5e882ec244e198188d54e AS tools
+FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS tools
 COPY fetch.py unpack.py /opt/klatchly/
 
 # The update feed, only when no SHA-256 pins the build (the stage below picks one of these two).
