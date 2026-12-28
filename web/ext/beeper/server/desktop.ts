@@ -5,6 +5,7 @@ import { enrichMessage, enrichPage } from './delivery.js';
 import { localChat, localChatMap, localPage, readUpstream } from './localread.js';
 import { noteAccountList, noteChatAccounts } from './accounts.js';
 import { dropScan } from './inbox.js';
+import { threadReplyTarget, withThreadFlag, withThreadFlags, withThreadRoots, withThreadRootsPage } from './threads.js';
 
 // The chats and messages of the Desktop API, one upstream call per method (moved from the core's relay, which
 // keeps the routes, their validation and limits): what the core asks gets exactly the call it made before.
@@ -29,13 +30,14 @@ const reading = () => {
 };
 
 // The accounts it lists, and those its chats are on, are its own (accounts.ts: the connector's ownsAccount).
+// Chats with threads leave with `threads: true` (threads.ts).
 function learnPage<P extends { items?: Chat[] }>(p: P): P {
   noteChatAccounts(p?.items);
-  return p;
+  return withThreadFlags(p);
 }
 function learnChat(c: Chat): Chat {
   if (c) noteChatAccounts([c]);
-  return c;
+  return withThreadFlag(c);
 }
 
 export const desktop = {
@@ -52,20 +54,26 @@ export const desktop = {
 
   async searchMessages(query) {
     const r = (await api().get('/v1/messages/search', { query, ...reading() })) as Page<Message> & { chats?: Record<string, Chat> };
-    if (r?.chats && typeof r.chats === 'object') noteChatAccounts(Object.values(r.chats));
+    if (r?.chats && typeof r.chats === 'object') {
+      noteChatAccounts(Object.values(r.chats));
+      r.chats = Object.fromEntries(Object.entries(r.chats).map(([id, c]) => [id, withThreadFlag(c)]));
+    }
     return localChatMap(r);
   },
 
   chat: async (id, maxParticipantCount) => localChat(learnChat((await api().chats.retrieve(id, { maxParticipantCount }, reading())) as unknown as Chat)),
 
-  messages: async (id, query) => enrichPage((await api().get(`/v1/chats/${enc(id)}/messages`, { query, ...reading() })) as Page<Message>),
+  // Thread replies with their root (threads.ts).
+  messages: async (id, query) => enrichPage(await withThreadRootsPage(id, (await api().get(`/v1/chats/${enc(id)}/messages`, { query, ...reading() })) as Page<Message>)),
 
-  message: async (id, mid) => enrichMessage((await api().get(`/v1/chats/${enc(id)}/messages/${enc(mid)}`, reading())) as Message),
+  message: async (id, mid) => enrichMessage((await withThreadRoots(id, [(await api().get(`/v1/chats/${enc(id)}/messages/${enc(mid)}`, reading())) as Message]))[0]!),
 
   async send(id, m) {
+    // Into a thread: a reply to its root (threads.ts).
+    const replyTo = m.threadRootID ? await threadReplyTarget(id, m.threadRootID) : m.replyToMessageID;
     const res = await api().messages.send(id, {
       ...(m.text ? { text: m.text } : {}),
-      ...(m.replyToMessageID ? { replyToMessageID: m.replyToMessageID } : {}),
+      ...(replyTo ? { replyToMessageID: replyTo } : {}),
       ...(m.attachment ? { attachment: m.attachment } : {}),
     });
     return { chatID: res.chatID, pendingMessageID: res.pendingMessageID };

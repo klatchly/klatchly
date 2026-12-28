@@ -104,13 +104,13 @@ function message(event) {
   const n = d.web_push === 8030 ? obj(d.notification) : null;
   if (n && typeof n.title === 'string') {
     const data = obj(n.data);
-    return { title: n.title, body: n.body, tag: n.tag, url: appPath(n.navigate), ts: n.timestamp, chatID: data.chatID, labels: data.labels, badge: badgeOf(d.app_badge), proposed };
+    return { title: n.title, body: n.body, tag: n.tag, url: appPath(n.navigate), ts: n.timestamp, chatID: data.chatID, labels: data.labels, badge: badgeOf(d.app_badge), silent: n.silent === true, proposed };
   }
   if (proposed) {
     const data = obj(proposed.data);
-    return { title: proposed.title, body: proposed.body, tag: proposed.tag, url: appPath(proposed.navigate), ts: proposed.timestamp, chatID: data.chatID, labels: data.labels, badge: badgeOf(event.appBadge), proposed };
+    return { title: proposed.title, body: proposed.body, tag: proposed.tag, url: appPath(proposed.navigate), ts: proposed.timestamp, chatID: data.chatID, labels: data.labels, badge: badgeOf(event.appBadge), silent: proposed.silent === true, proposed };
   }
-  return { title: d.title, body: d.body, tag: d.tag, url: appPath(d.url), ts: d.ts, chatID: d.chatID, labels: d.labels, badge: badgeOf(d.badge), proposed };
+  return { title: d.title, body: d.body, tag: d.tag, url: appPath(d.url), ts: d.ts, chatID: d.chatID, labels: d.labels, badge: badgeOf(d.badge), silent: d.silent === true, proposed };
 }
 
 /** App icon badge (Badging API); no-op where unsupported. */
@@ -158,7 +158,9 @@ self.addEventListener('push', (event) => {
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     data: { url, chatID, labels },
-    ...(tag ? { tag, renotify: true } : {}),
+    // A quiet notification (Payload.silent): no sound or vibration, and none either when it replaces another.
+    ...(tag ? { tag, renotify: !m.silent } : {}),
+    ...(m.silent ? { silent: true } : {}),
     ...(typeof m.ts === 'number' && m.ts > 0 ? { timestamp: m.ts } : {}),
     ...(actions.length ? { actions } : {}),
   };

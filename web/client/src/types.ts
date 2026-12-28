@@ -56,6 +56,26 @@ export interface Message {
    * connectors carry them; for Beeper networks (WhatsApp 1:1) the server infers them live.
    */
   delivered?: Record<string, string>;
+  /** A reply in a thread: its root's id (server/connector.ts Message.threadRootID). */
+  threadRootID?: string;
+  /** A thread reply also posted in the main timeline. */
+  alsoInChannel?: boolean;
+  /** On a thread's root: its replies as the server knows them. */
+  threadSummary?: ThreadSummary;
+}
+
+export interface ThreadSummary {
+  count: number;
+  lastReplyAt?: string;
+  participants: { id: string; name?: string; isSelf?: boolean }[];
+  unread?: number;
+}
+
+/** GET /api/chats/:id/threads/:rootID/messages. */
+export interface ThreadPage {
+  root: Message;
+  items: Message[];
+  complete: boolean;
 }
 
 export interface LinkPreviewInfo {
@@ -92,6 +112,8 @@ export interface Chat {
   lastActivity?: string;
   isReadOnly?: boolean;
   capabilities?: ChatCapabilities;
+  /** The chat has threads (Slack): replies go in threads, the main timeline shows their roots only. */
+  threads?: boolean;
   /** Client only: a cached copy kept while its source could not answer the list (newest.ts keepUnavailable). */
   stale?: boolean;
 }

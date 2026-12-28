@@ -73,3 +73,14 @@ export function settingsLeave(state: unknown, onMenu: boolean): { go: number } |
 export function opensOnPress(e: { pointerType: string; button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }, active: boolean): boolean {
   return !active && e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 }
+
+/**
+ * What a double-click / double-tap on a message's bubble does: turn it over when the build has a back for bubbles
+ * (an augmentation's message.flip, e.g. the translation) and this message has one; with such a back in the build,
+ * nothing else (the quick reaction stays in the message menu), so the gesture keeps one meaning. A build without
+ * one keeps the quick reaction, where the network takes reactions.
+ */
+export function doubleTapAction(o: { flip: boolean; flippable: boolean; react: boolean }): 'flip' | 'react' | null {
+  if (o.flip) return o.flippable ? 'flip' : null;
+  return o.react ? 'react' : null;
+}

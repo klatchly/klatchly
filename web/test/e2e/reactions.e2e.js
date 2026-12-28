@@ -146,20 +146,33 @@ async function sameSession(s, opts) {
   check((await pills(page, mid)).length === 0, 'stays removed (no stuck optimistic state)');
 
   step = 'dblclick';
-  // Double-click on the bubble (outside the text) toggles ❤️; double-clicking a word only selects it.
+  // Double-click on the bubble. A build with a back for bubbles (extension API 2.19, MessageFlip: writing's
+  // translation) turns it over and never reacts (the reaction stays in the menu); without one, it toggles ❤️ outside
+  // the text, and double-clicking a word only selects it.
   await page.dblclick(`[data-mid="${mid}"] [data-testid=bubble] time`);
-  p = await pills(page, mid);
-  check(p.length === 1 && p[0].text === '❤️', `double-click on the bubble: ❤️ (${JSON.stringify(p.map((x) => x.text))})`);
-  await page.waitForTimeout(2500);
-  await page.dblclick(`[data-mid="${mid}"] [data-testid=msg-text]`, { position: { x: 6, y: 8 } }); // on the first word
-  await page.waitForTimeout(300);
-  const sel = await page.evaluate(() => window.getSelection().toString());
-  p = await pills(page, mid);
-  check(sel.length > 0 && p.length === 1, `double-click on a word selects it and does not toggle (selection "${sel.length} chars", pills ${p.length})`);
-  await page.evaluate(() => window.getSelection().removeAllRanges());
-  await page.dblclick(`[data-mid="${mid}"] [data-testid=bubble] time`);
-  check((await pills(page, mid)).length === 0, 'second double-click removes ❤️');
-  await page.waitForTimeout(3000);
+  const back = `[data-mid="${mid}"] [data-testid=bubble-back]`;
+  const flips = await page.waitForSelector(back, { timeout: 8000 }).then(() => true, () => false);
+  if (flips) {
+    p = await pills(page, mid);
+    check(p.length === 0, `double-click turns the bubble over, no reaction (${p.length} pills)`);
+    await page.waitForTimeout(600); // the turn
+    await page.dblclick(back);
+    const gone = await page.waitForSelector(back, { state: 'detached', timeout: 3000 }).then(() => true, () => false);
+    check(gone && (await pills(page, mid)).length === 0, 'double-click again turns it back, still no reaction');
+  } else {
+    p = await pills(page, mid);
+    check(p.length === 1 && p[0].text === '❤️', `double-click on the bubble: ❤️ (${JSON.stringify(p.map((x) => x.text))})`);
+    await page.waitForTimeout(2500);
+    await page.dblclick(`[data-mid="${mid}"] [data-testid=msg-text]`, { position: { x: 6, y: 8 } }); // on the first word
+    await page.waitForTimeout(300);
+    const sel = await page.evaluate(() => window.getSelection().toString());
+    p = await pills(page, mid);
+    check(sel.length > 0 && p.length === 1, `double-click on a word selects it and does not toggle (selection "${sel.length} chars", pills ${p.length})`);
+    await page.evaluate(() => window.getSelection().removeAllRanges());
+    await page.dblclick(`[data-mid="${mid}"] [data-testid=bubble] time`);
+    check((await pills(page, mid)).length === 0, 'second double-click removes ❤️');
+    await page.waitForTimeout(3000);
+  }
 
   step = 'picker';
   // Picker: search in English and French, keyboard navigation, recents.
@@ -331,7 +344,14 @@ async function sameSession(s, opts) {
   check(!(await pg.isVisible(`[data-mid="${mid}"] [data-testid=msg-react]`)), 'network without reactions: no react button');
   await pg.dblclick(`[data-mid="${mid}"] [data-testid=bubble] time`);
   await pg.waitForTimeout(800);
-  check((await pills(pg, mid)).length === 0, 'and double-click does nothing');
+  check((await pills(pg, mid)).length === 0, flips ? 'and double-click does not react' : 'and double-click does nothing');
+  if (flips) {
+    // Turned over: back to the original (the server forgets the translation).
+    await pg.waitForSelector(back, { timeout: 8000 }).catch(() => {});
+    await pg.waitForTimeout(600);
+    if (await pg.$(back)) await pg.dblclick(back);
+    await pg.waitForTimeout(800);
+  }
 
   // ---- 5. Touch: double-tap, long-press on a pill = who reacted ----
   const phone = await s.browser.newContext({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true, locale: 'en-US', storageState: await ctx.storageState() });
@@ -350,11 +370,19 @@ async function sameSession(s, opts) {
   await mp.touchscreen.tap(tb.x + 4, tb.y + 4);
   await mp.waitForTimeout(400);
   p = await pills(mp, mid);
+  if (flips) {
+    // The double-tap asks for the back (this context lets no translation through): no reaction. The pill for what
+    // follows comes from another device.
+    check(p.length === 0, `double-tap does not react where the bubble turns over (${p.map((x) => x.text)})`);
+    await otherDevice(mid, '❤️');
+    await mp.waitForTimeout(3000);
+    p = await pills(mp, mid);
+  }
   if (p.length !== 1) {
     console.log('     tap target:', await mp.evaluate(({ x, y }) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName}.${e.className} in ${e.closest('[data-mid]')?.dataset.mid}` : 'none'; }, { x: tb.x + 4, y: tb.y + 4 }), JSON.stringify(tb));
     await shot(mp, 'dbg-phone');
   }
-  check(p.length === 1 && p[0].text === '❤️', `double-tap: ❤️ (${p.map((x) => x.text)})`);
+  check(p.length === 1 && p[0].text === '❤️', `${flips ? 'from another device' : 'double-tap'}: ❤️ (${p.map((x) => x.text)})`);
   await mp.waitForTimeout(2500);
   const pb = await mp.locator(`[data-mid="${mid}"] [data-testid=reaction]`).boundingBox();
   const mcdp = await phone.newCDPSession(mp);
@@ -374,14 +402,19 @@ async function sameSession(s, opts) {
   const tb2 = await mp.locator(`[data-mid="${mid}"] [data-testid=bubble] time`).boundingBox();
   const hit = await mp.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, { x: tb2.x + 4, y: tb2.y + 4 });
   check(hit === 'TIME', `the time stays clear of the pill (tap lands on ${hit})`);
-  await mp.touchscreen.tap(tb2.x + 4, tb2.y + 4);
-  await sleep(60);
-  await mp.touchscreen.tap(tb2.x + 4, tb2.y + 4);
+  if (flips) {
+    // A tap (touch events, as a finger: the long-press above is only forgotten on the next touch, not on a mouse click).
+    await mp.tap(`[data-mid="${mid}"] [data-testid=reaction]`);
+  } else {
+    await mp.touchscreen.tap(tb2.x + 4, tb2.y + 4);
+    await sleep(60);
+    await mp.touchscreen.tap(tb2.x + 4, tb2.y + 4);
+  }
   await mp.waitForTimeout(400);
   const p2 = await pills(mp, mid);
-  check(p2.length === 0, `double-tap again removes the pill (${p2.map((x) => x.text)}, menu open: ${await mp.isVisible('[data-testid=message-menu]')})`);
+  check(p2.length === 0, `${flips ? 'a tap on the pill' : 'double-tap again'} removes the pill (${p2.map((x) => x.text)}, menu open: ${await mp.isVisible('[data-testid=message-menu]')})`);
   await mp.waitForTimeout(3000);
-  check((await serverMine(mp, mid)).length === 0, 'double-tap again removes it (server)');
+  check((await serverMine(mp, mid)).length === 0, 'removed (server)');
   await phone.close();
 
   // ---- 6. Real LINE chat, READ-ONLY: an image reaction made in the LINE app ----

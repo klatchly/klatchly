@@ -11,7 +11,8 @@ export function avatarUrl(chat: Chat): string | undefined {
   return undefined;
 }
 
-export function Avatar({ chat, size = 44 }: { chat: Chat; size?: number }) {
+/** `badge`: the network badge in the corner; off where the network is already named beside the avatar. */
+export function Avatar({ chat, size = 44, badge = true }: { chat: Chat; size?: number; badge?: boolean }) {
   const orig = mediaUrl(avatarUrl(chat));
   // A small thumbnail (relayed avatars are often 640 px or more); the original if it fails, then the initials.
   const thumb = smallImage(orig, AVATAR_WIDTH);
@@ -27,7 +28,7 @@ export function Avatar({ chat, size = 44 }: { chat: Chat; size?: number }) {
           {initials(chat.title || '?')}
         </span>
       )}
-      <NetworkBadge network={chat.network} size={Math.round(size * 0.32)} />
+      {badge && <NetworkBadge network={chat.network} size={Math.round(size * 0.32)} />}
     </span>
   );
 }

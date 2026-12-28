@@ -2,20 +2,32 @@ import { parseWebmOpus, toOggOpus } from './oggopus';
 import type { Chat, SupportLevel } from './types';
 import { attachmentPlanFor } from '../../server/attachplan';
 import { canAttach } from './caps';
+import { chatConnector } from './connectors';
 
 // Voice messages: MediaRecorder with a format picked by feature detection, then the format the chat's
 // network accepts for voice notes (capabilities["org.matrix.msc3245.voice"]), remuxing Chromium's
-// WebM/Opus to Ogg/Opus when needed (WhatsApp). Falls back to a plain audio attachment when the network
-// takes no voice note in any format we can produce.
+// WebM/Opus to Ogg/Opus when needed (WhatsApp). A chat whose voice notes take only AAC in MP4 (Zalo's) is
+// recorded so, where the browser can (Safari; Chrome where the system has an AAC encoder). Falls back to a plain
+// audio attachment when the network takes no voice note in any format we can produce, unless its connector says
+// a recording goes only as a voice note (ConnectorTraits.voiceNotes: false).
 
 const VOICE = 'org.matrix.msc3245.voice';
 const RECORD_TYPES = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
+/** AAC in MP4, asked for by name: a plain 'audio/mp4' may be Opus (Chromium on Linux). */
+const AAC = 'audio/mp4;codecs=mp4a.40.2';
 
 export const canRecord = () => typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 
-export function recordType(): string | undefined {
+/**
+ * The type to record in for this chat: the first the browser supports, or AAC when that alone makes a voice note the
+ * chat takes (its voice notes take AAC, not the usual Opus). No chat: the first supported.
+ */
+export function recordType(chat?: Chat): string | undefined {
   if (!canRecord()) return undefined;
-  return RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t));
+  const supported = (t: string) => !!MediaRecorder.isTypeSupported?.(t);
+  const first = RECORD_TYPES.find(supported);
+  if (!chat || (first && voicePlan(chat, first).type === 'voice-note') || !supported(AAC)) return first;
+  return voicePlan(chat, AAC).type === 'voice-note' ? AAC : first;
 }
 
 function level(types: Record<string, SupportLevel> | undefined, mime: string): number {
@@ -42,16 +54,18 @@ export interface VoicePlan {
  */
 export function canSendVoice(chat: Chat | undefined): boolean {
   if (!canAttach(chat)) return false;
+  // A connector whose recordings go only as voice notes (ConnectorTraits.voiceNotes: false): never as audio files.
+  const notesOnly = chatConnector(chat?.id)?.voiceNotes === false;
   const c = chat?.capabilities;
-  if (!c || !Object.keys(c).length || !c.attachments) return true;
-  const plan = voicePlan(chat, recordType() ?? 'audio/webm;codecs=opus');
-  return plan.type === 'voice-note' || attachmentPlanFor(c, plan.mime, 1).ok;
+  if (!c || !Object.keys(c).length || !c.attachments) return !notesOnly;
+  const plan = voicePlan(chat, recordType(chat) ?? 'audio/webm;codecs=opus');
+  return plan.type === 'voice-note' || (!notesOnly && attachmentPlanFor(c, plan.mime, 1).ok);
 }
 
 export function voicePlan(chat: Chat | undefined, recorded: string): VoicePlan {
   const opus = /opus/.test(recorded) || recorded.startsWith('audio/ogg');
   const options: { mime: VoicePlan['mime']; full: string; remux: boolean }[] = recorded.startsWith('audio/mp4')
-    ? [{ mime: 'audio/mp4', full: 'audio/mp4', remux: false }]
+    ? [{ mime: 'audio/mp4', full: /mp4a/.test(recorded) ? 'audio/mp4; codecs=mp4a.40.2' : 'audio/mp4', remux: false }]
     : recorded.startsWith('audio/ogg')
       ? [{ mime: 'audio/ogg', full: 'audio/ogg; codecs=opus', remux: false }]
       : [

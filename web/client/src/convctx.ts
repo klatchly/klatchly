@@ -25,6 +25,10 @@ export interface Conv {
   /** key: reaction group ID (reactors sheet filtered to one pill); att: index of the attachment pressed. */
   openMenu(m: Message, at: { x: number; y: number; corner?: boolean } | null, mode: MenuMode, key?: string, link?: string, att?: number): void;
   jumpTo(id: string): void;
+  /** Opens a thread (its root's id) in the thread panel: chats with threads (threads.ts). */
+  openThread?(rootID: string): void;
+  /** The thread the rows belong to, when drawn in the thread panel (no summary row, no reply quote). */
+  inThread?: string;
   editing?: string;
   startEdit(m: Message): void;
   saveEdit(m: Message, text: string): void;

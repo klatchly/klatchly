@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
-import { autosize, backToList, ConnBar, fromListState, HttpError, MessagesSkeleton, replaceKeepState, timeOf, useToast } from '../../../client/src/sdk';
+import { autosize, backToList, ConnBar, fileSize, fromListState, HttpError, MessagesSkeleton, replaceKeepState, timeOf, useToast } from '../../../client/src/sdk';
 import { api, type SpaceAgent, type SpaceItem } from './api';
 import { AgentAvatar, agentLabel, localText, Menu, renameSession, sessionTitle, SourceBadge, titleParts, useAgents, useConversationActions, useSourceLabel, useSpaceSessions, type MenuAt } from './Agents';
 import { cleanTitle, OWN_SOURCE } from './listing';
 import { Markdown } from './Markdown';
+import { runFailure } from './runerror';
 import { useT } from './strings';
 import { agentKeys } from './launch';
 
 // A conversation with an agent: conversations created from Klatchly (Hermes api_server sessions "klatchly_...", "beep_..." before 0.26.1), relayed by the
 // server (/api/agents/*). A turn runs on the server; this view attaches to it over SSE (snapshot, then live
-// text, tools and approval requests) and can re-attach after a reload or from another device. A conversation started
+// text, tools, approval requests and questions) and can re-attach after a reload or from another device. A conversation started
 // elsewhere ("ext_…": Telegram, a terminal…) is shown read-only, with "Continue in Klatchly": a new Klatchly conversation
 // whose composer starts with its title and last exchange (nothing is sent until the user sends it).
 
@@ -21,8 +22,27 @@ const MAX_SIDE = 1600;
 /** `agents`: profiles a delegate_task call hands work to (group conversations). */
 type Tool = { name: string; state: 'running' | 'done' | 'failed'; agents?: string[] };
 type Approval = { command: string; description: string; choices: string[]; at: number };
-type Snapshot = { status: 'running' | 'completed' | 'failed' | 'cancelled'; text: string; tools: Tool[]; approval: Approval | null; error: string | null };
+/** A question of the run (the server's Question): waiting, or spent with how it ended. */
+type Question = {
+  id: string;
+  question: string;
+  choices: { label: string; recommended?: boolean }[];
+  multiSelect: boolean;
+  at: number;
+  timeoutS: number | null;
+  state: 'waiting' | 'answered' | 'skipped' | 'closed';
+  answer: { choices: string[] } | { text: string } | null;
+};
+type ClarifyAnswer = { choices: string[] } | { text: string } | { skip: true };
+type Snapshot = { status: 'running' | 'completed' | 'failed' | 'cancelled'; text: string; tools: Tool[]; approval: Approval | null; questions?: Question[]; error: string | null };
 type Pending = { text: string; thumbs: string[]; at: number };
+
+/**
+ * What a "New conversation" after a blocked one starts with (its agent, the message that did not pass, its group):
+ * handed to the new conversation's view, which takes it once. Kept here rather than in the address (no message text in
+ * the history of the browser).
+ */
+let carried: { agent: string; text: string; images: string[]; helpers: string[] } | null = null;
 
 export const spaceKeys = {
   sessions: ['agents-space', 'sessions'] as const,
@@ -64,6 +84,10 @@ function useRun(key: string | null, onEnd: (s: Snapshot) => void): Snapshot | nu
     es.addEventListener('approval', (e) => {
       const d = json(e).approval as Approval | null | undefined;
       setSnap((s) => (s ? { ...s, approval: d ?? null } : s));
+    });
+    es.addEventListener('questions', (e) => {
+      const d = json(e).questions;
+      if (Array.isArray(d)) setSnap((s) => (s ? { ...s, questions: d as Question[] } : s));
     });
     es.addEventListener('end', (e) => {
       done = true;
@@ -132,6 +156,125 @@ function ApprovalCard({ approval, agent, onAnswer }: { approval: Approval; agent
   );
 }
 
+/**
+ * A question the run waits on (Hermes' clarify tool): its Markdown, one button per choice (the suggested one
+ * highlighted; a tap answers), for a multi-select checkboxes and Send, "Other…" for an answer of one's own, Skip. Once
+ * answered, skipped or closed it shows how, and takes nothing more.
+ */
+function ClarifyCard({ q, agent, onAnswer }: { q: Question; agent: string; onAnswer: (id: string, a: ClarifyAnswer) => Promise<boolean> }) {
+  const t = useT();
+  const [picked, setPicked] = useState<string[]>([]);
+  const [other, setOther] = useState<string | null>(q.choices.length ? null : '');
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const waiting = q.state === 'waiting';
+  useEffect(() => {
+    if (!waiting || !q.timeoutS) return;
+    const i = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(i);
+  }, [waiting, q.timeoutS]);
+  const left = q.timeoutS ? Math.max(0, Math.round(q.timeoutS - (now - q.at) / 1000)) : null;
+  const answer = async (a: ClarifyAnswer) => {
+    if (busy || !waiting) return;
+    setBusy(true);
+    const ok = await onAnswer(q.id, a);
+    setBusy(false);
+    if (ok) setOther(null);
+  };
+  const chosen = q.answer && 'choices' in q.answer ? q.answer.choices : [];
+  // A text of one's own (Other…) wins over the boxes ticked.
+  const typed = other?.trim() ?? '';
+  const off = !waiting || busy;
+  return (
+    <div className={`agents-approval agents-question${waiting ? '' : ' spent'}`} role={waiting ? 'alert' : undefined} data-testid="agents-question" data-state={q.state}>
+      <div className="agents-approval-head">
+        <strong>{t.agentSpace.questionTitle(agent)}</strong>
+        {waiting && left !== null && <span className="agents-approval-time">{left > 0 ? t.agentSpace.approvalExpires(left) : t.agentSpace.approvalExpired}</span>}
+      </div>
+      <Markdown text={q.question} />
+      {q.choices.length > 0 && (
+        <div className="agents-actions" role="group" aria-label={t.agentSpace.questionTitle(agent)}>
+          {q.choices.map((c) => {
+            const isChosen = chosen.includes(c.label);
+            const isPicked = q.multiSelect && picked.includes(c.label);
+            if (q.multiSelect && waiting)
+              return (
+                <label key={c.label} className={`agents-action agents-choice-check${isPicked ? ' chosen' : ''}${c.recommended ? ' recommended' : ''}`} data-testid="agents-question-choice">
+                  <input
+                    type="checkbox"
+                    checked={isPicked}
+                    disabled={off}
+                    onChange={(e) => setPicked((p) => (e.target.checked ? [...p, c.label] : p.filter((x) => x !== c.label)))}
+                  />
+                  <span>{c.label}</span>
+                  {c.recommended && <span className="agents-choice-tag">{t.agentSpace.questionRecommended}</span>}
+                </label>
+              );
+            return (
+              <button
+                key={c.label}
+                type="button"
+                className={`agents-action${isChosen ? ' chosen' : ''}${c.recommended ? ' recommended' : ''}`}
+                data-testid="agents-question-choice"
+                aria-pressed={waiting ? undefined : isChosen}
+                disabled={off}
+                onClick={() => void answer({ choices: [c.label] })}
+              >
+                {isChosen && <span aria-hidden="true">✓ </span>}
+                {c.label}
+                {c.recommended && waiting && <span className="agents-choice-tag">{t.agentSpace.questionRecommended}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {waiting && other !== null && (
+        <textarea
+          className="agents-question-text"
+          data-testid="agents-question-text"
+          rows={2}
+          maxLength={2000}
+          value={other}
+          placeholder={t.agentSpace.questionOtherPlaceholder}
+          disabled={off}
+          onChange={(e) => setOther(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && typed) {
+              e.preventDefault();
+              void answer({ text: typed });
+            }
+          }}
+        />
+      )}
+      {!waiting && q.answer && 'text' in q.answer && <div className="agents-question-answer" data-testid="agents-question-answer">✓ {q.answer.text}</div>}
+      {!waiting && !q.answer && <div className="agents-approval-time" data-testid="agents-question-answer">{q.state === 'skipped' ? t.agentSpace.questionSkipped : t.agentSpace.questionClosed}</div>}
+      {waiting && (
+        <div className="confirm-actions">
+          <button type="button" className="text-btn" data-testid="agents-question-skip" disabled={off} onClick={() => void answer({ skip: true })}>
+            {t.agentSpace.questionSkip}
+          </button>
+          {q.choices.length > 0 && other === null && (
+            <button type="button" className="text-btn" data-testid="agents-question-other" disabled={off} onClick={() => setOther('')}>
+              {t.agentSpace.questionOther}
+            </button>
+          )}
+          {(other !== null || q.multiSelect) && (
+            <button
+              type="button"
+              className="text-btn primary"
+              data-testid="agents-question-send"
+              disabled={off || (!typed && !(q.multiSelect && picked.length > 0))}
+              onClick={() => void answer(typed ? { text: typed } : { choices: q.choices.map((c) => c.label).filter((l) => picked.includes(l)) })}
+            >
+              {t.agentSpace.questionSend}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Tools({ tools, agents }: { tools: Tool[]; agents?: SpaceAgent[] }) {
   const t = useT();
   return (
@@ -168,8 +311,67 @@ function Tools({ tools, agents }: { tools: Tool[]; agents?: SpaceAgent[] }) {
   );
 }
 
-/** `lead`: profile the conversation lives on (who posted its inbound messages). */
-function ItemView({ item, agents, lead }: { item: SpaceItem; agents?: SpaceAgent[]; lead?: string }) {
+type InboundItem = Extract<SpaceItem, { kind: 'inbound' }>;
+
+/** A posted message's files: pictures in place (a tap opens it in a new tab), PDFs as a chip that downloads it. */
+function InboundFiles({ files }: { files: NonNullable<InboundItem['files']> }) {
+  const t = useT();
+  return (
+    <div className="agents-files" data-testid="agents-files">
+      {files.map((f) => {
+        const url = `/api/agents/files/${encodeURIComponent(f.id)}`;
+        return f.mime.startsWith('image/') ? (
+          <a key={f.id} className="agents-file-img" href={url} target="_blank" rel="noopener noreferrer" title={f.name} data-testid="agents-file-img">
+            <img src={url} alt={f.name} loading="lazy" />
+          </a>
+        ) : (
+          <a key={f.id} className="agents-file-chip" href={url} download={f.name} data-testid="agents-file-chip" aria-label={t.agentSpace.downloadFile(f.name)}>
+            <span aria-hidden="true">📄</span>
+            <span className="agents-file-name">{f.name}</span>
+            <span className="agents-file-size">{fileSize(f.size)}</span>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A posted message's buttons: a tap sends that reply as the user's message (`onAction`); once one is chosen they
+ * all stay, that one marked, none usable.
+ */
+function InboundActions({ item, disabled, onAction }: { item: InboundItem; disabled: boolean; onAction?: (item: InboundItem, index: number) => void }) {
+  const t = useT();
+  const used = item.chosen !== undefined;
+  return (
+    <div className="agents-actions" role="group" aria-label={t.agentSpace.quickReplies} data-testid="agents-actions">
+      {item.actions!.map((a, i) => {
+        const chosen = item.chosen === i;
+        return (
+          <button
+            key={i}
+            type="button"
+            className={`agents-action${chosen ? ' chosen' : ''}`}
+            data-testid="agents-action"
+            aria-pressed={used ? chosen : undefined}
+            title={a.reply}
+            disabled={used || disabled || !onAction}
+            onClick={() => onAction?.(item, i)}
+          >
+            {chosen && <span aria-hidden="true">✓ </span>}
+            {a.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * `lead`: profile the conversation lives on (who posted its inbound messages); `onAction`: a posted message's button
+ * tapped (absent: read-only); `busy`: a turn is under way (no button then).
+ */
+function ItemView({ item, agents, lead, onAction, busy = false }: { item: SpaceItem; agents?: SpaceAgent[]; lead?: string; onAction?: (item: InboundItem, index: number) => void; busy?: boolean }) {
   const t = useT();
   if (item.kind === 'tools') return <Tools agents={agents} tools={item.tools.map((name, i) => ({ name, state: 'done', agents: item.agents?.[i] }))} />;
   if (item.kind === 'helper') {
@@ -204,7 +406,9 @@ function ItemView({ item, agents, lead }: { item: SpaceItem; agents?: SpaceAgent
     <div className={`msg other ${item.kind === 'inbound' ? 'agents-inbound' : ''}`} data-testid={item.kind === 'inbound' ? 'agents-inbound' : 'agents-assistant'}>
       <div className="bubble">
         {item.kind === 'inbound' && <div className="sender">📬 {t.agentSpace.fromAgent(agentLabel(agents, lead ?? ''))}</div>}
-        <Markdown text={item.text} />
+        {item.text && <Markdown text={item.text} />}
+        {item.kind === 'inbound' && item.files?.length ? <InboundFiles files={item.files} /> : null}
+        {item.kind === 'inbound' && item.actions?.length ? <InboundActions item={item} disabled={busy} onAction={onAction} /> : null}
         <div className="meta">{item.ts ? timeOf(new Date(item.ts).toISOString()) : ''}</div>
       </div>
     </div>
@@ -258,7 +462,7 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
   const agentInfo = agents?.find((a) => a.name === agent);
   const leadHelpers = agentInfo?.helpers ?? [];
   // What the agent's runtime can do here (absent until the list is loaded: everything, as before).
-  const can = agentInfo?.features ?? { stop: true, images: true, organize: true, helpers: true, approvals: true };
+  const can = agentInfo?.features ?? { stop: true, images: true, organize: true, helpers: true, approvals: true, clarify: true };
   const [draftHelpers, setDraftHelpers] = useState<string[]>([]);
   const helpers = current ? (msgsQ.data?.helpers ?? session?.helpers ?? []) : draftHelpers;
   const helperLabels = helpers.map((h) => agentLabel(agents, h));
@@ -269,6 +473,10 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
   const runKey = localRun ?? msgsQ.data?.run ?? null;
   const [pending, setPending] = useState<Pending | null>(null);
   const [toast, flash] = useToast(3500);
+  // The last answer failed: its error, shown under the conversation with what to do (runerror.ts) until the next send.
+  const [failure, setFailure] = useState<{ error: string | null } | null>(null);
+  // The last message sent from here (text and pictures): what "Try again" sends again.
+  const lastSent = useRef<{ text: string; images: string[] } | null>(null);
 
   useEffect(() => {
     setLocalRun(null);
@@ -276,18 +484,20 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
     setEditing(null);
     setDraftHelpers([]);
     setHelpersMenu(null);
+    setFailure(null);
+    lastSent.current = null;
     seeded.current = null;
   }, [current, newAgent, seedFrom]);
 
   const onEnd = useCallback(
     async (s: Snapshot) => {
-      if (s.status === 'failed') flash(t.agentSpace.failed(label));
+      if (s.status === 'failed') setFailure({ error: s.error });
       if (current) await qc.refetchQueries({ queryKey: spaceKeys.messages(current) });
       void qc.invalidateQueries({ queryKey: spaceKeys.sessions });
       setLocalRun(null);
       setPending(null);
     },
-    [current, qc, flash, t, label],
+    [current, qc],
   );
   const live = useRun(runKey, onEnd);
   // Opening a conversation reads it (the server cleared its count): the list says so at once.
@@ -299,23 +509,26 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
   }, [current, msgsQ.dataUpdatedAt, qc]);
   const running = !!runKey && (!live || live.status === 'running');
 
-  // History; while a turn is live, what follows its user message comes from the live view instead.
+  const allItems = useMemo(() => msgsQ.data?.items ?? [], [msgsQ.data]);
+  const lastUser = [...allItems].reverse().find((x) => x.kind === 'user');
+  // The optimistic bubble goes once a history fetched after the send shows that user message.
+  const pendingInHistory =
+    !!pending && lastUser?.kind === 'user' && msgsQ.dataUpdatedAt > pending.at && lastUser.text === pending.text && lastUser.images === pending.thumbs.length;
+  const showPending = !!pending && !pendingInHistory;
+  // History; while a turn is live, what follows its user message comes from the live view instead. Only once the
+  // history holds that user message: until then its last user message is the previous turn's, and cutting after it
+  // would hide the reply the user is answering (it came back only at the end of the turn).
   const items = useMemo(() => {
-    const all = msgsQ.data?.items ?? [];
-    if (!running) return all;
-    let cut = all.length;
-    for (let i = all.length - 1; i >= 0; i--) {
-      if (all[i]!.kind === 'user') {
+    if (!running || showPending) return allItems;
+    let cut = allItems.length;
+    for (let i = allItems.length - 1; i >= 0; i--) {
+      if (allItems[i]!.kind === 'user') {
         cut = i + 1;
         break;
       }
     }
-    return [...all.slice(0, cut), ...all.slice(cut).filter((x) => x.kind === 'inbound')];
-  }, [msgsQ.data, running]);
-  const lastUser = [...items].reverse().find((x) => x.kind === 'user');
-  // The optimistic bubble goes once a history fetched after the send shows that user message.
-  const showPending =
-    !!pending && !(lastUser?.kind === 'user' && msgsQ.dataUpdatedAt > pending.at && lastUser.text === pending.text && lastUser.images === pending.thumbs.length);
+    return [...allItems.slice(0, cut), ...allItems.slice(cut).filter((x) => x.kind === 'inbound')];
+  }, [allItems, running, showPending]);
 
   // Scroll: follow the bottom while the user is there.
   const scroller = useRef<HTMLDivElement>(null);
@@ -365,6 +578,22 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
       el.setSelectionRange(el.value.length, el.value.length);
     }, 0);
   }, [seedFrom, current, seedQ.data, seedSession, sourceName, t, label]);
+  // A new conversation opened by "New conversation" under a blocked one: it starts with that message and that group,
+  // once (nothing is sent until the user sends it).
+  useEffect(() => {
+    if (current || !newAgent || carried?.agent !== newAgent) return;
+    const c = carried;
+    carried = null;
+    setText((cur) => (cur.trim() ? cur : c.text));
+    setImages((cur) => (cur.length ? cur : c.images.slice(0, MAX_IMAGES)));
+    setDraftHelpers(c.helpers);
+    window.setTimeout(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, 0);
+  }, [current, newAgent]);
 
   const addFiles = async (files: Iterable<File>) => {
     const list = [...files].filter((f) => f.type.startsWith('image/'));
@@ -408,9 +637,9 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
     setHelpersMenu(window.matchMedia('(pointer: coarse)').matches || !r ? { sheet: true } : { x: r.right - 240, y: r.bottom + 4 });
   };
 
-  const send = async () => {
-    const body = text.trim();
-    if ((!body && !images.length) || sending || running) return;
+  /** Sends `body` and `imgs` (the composer's, or the failed message again: `fromComposer` false leaves the composer as it is). */
+  const submit = async (body: string, imgs: string[], fromComposer: boolean) => {
+    if ((!body && !imgs.length) || sending || running) return;
     setSending(true);
     try {
       let sid = current;
@@ -419,11 +648,15 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
         if (draftHelpers.length) await api.spaceSetHelpers(sid, draftHelpers);
         replaceKeepState(navigate, `/agents/${sid}`);
       }
-      const r = await api.spaceSend(sid, body, images);
-      setPending({ text: body, thumbs: images, at: Date.now() });
+      const r = await api.spaceSend(sid, body, imgs);
+      setPending({ text: body, thumbs: imgs, at: Date.now() });
       setLocalRun(r.run);
-      setText('');
-      setImages([]);
+      setFailure(null);
+      lastSent.current = { text: body, images: imgs };
+      if (fromComposer) {
+        setText('');
+        setImages([]);
+      }
       atBottom.current = true;
       void qc.invalidateQueries({ queryKey: spaceKeys.sessions });
     } catch (e) {
@@ -434,6 +667,7 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
       setSending(false);
     }
   };
+  const send = () => submit(text.trim(), images, true);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) {
       e.preventDefault();
@@ -448,12 +682,48 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
       flash(t.agentSpace.sendFailed);
     }
   };
+  // A posted message's button: its reply goes as the user's message (the server keeps the choice: once).
+  const act = async (item: InboundItem, index: number) => {
+    if (!current || sending || running) return;
+    const reply = item.actions?.[index]?.reply ?? '';
+    setSending(true);
+    try {
+      const r = await api.spaceAction(item.id.replace(/^in-/, ''), index);
+      qc.setQueryData<Awaited<ReturnType<typeof api.spaceMessages>>>(spaceKeys.messages(current), (d) =>
+        d ? { ...d, items: d.items.map((x) => (x.id === item.id && x.kind === 'inbound' ? { ...x, chosen: r.chosen } : x)) } : d,
+      );
+      setPending({ text: reply, thumbs: [], at: Date.now() });
+      setLocalRun(r.run);
+      setFailure(null);
+      lastSent.current = { text: reply, images: [] };
+      atBottom.current = true;
+      void qc.invalidateQueries({ queryKey: spaceKeys.sessions });
+    } catch (e) {
+      const st = e instanceof HttpError ? e.status : 0;
+      // "used": chosen meanwhile (another device); the history shows which.
+      if (!(e instanceof HttpError && e.code === 'used')) flash(st === 409 ? t.agentSpace.busy(label) : st === 503 ? t.agentSpace.unavailableWith(label) : t.agentSpace.sendFailed);
+      void qc.invalidateQueries({ queryKey: spaceKeys.messages(current) });
+    } finally {
+      setSending(false);
+    }
+  };
   const answer = async (choice: 'once' | 'deny') => {
     if (!runKey) return;
     try {
       await api.spaceApproval(runKey, choice);
     } catch {
       flash(t.agentSpace.sendFailed);
+    }
+  };
+  /** A question's answer: true once the server took it (the card then shows it, from the run's events). */
+  const clarify = async (id: string, a: ClarifyAnswer): Promise<boolean> => {
+    if (!runKey) return false;
+    try {
+      await api.spaceClarify(runKey, id, a);
+      return true;
+    } catch {
+      flash(t.agentSpace.questionFailed);
+      return false;
     }
   };
 
@@ -475,6 +745,32 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
   const unavailable = sessionsQ.isError && !msgsQ.data;
   const parts = session ? titleParts(session, t) : null;
   const title = session ? sessionTitle(session, t) : current ? t.agentSpace.untitled : t.agentSpace.newConversation;
+  // A failed answer: what it says and offers. The message to send again, or to carry to a new conversation: the one sent
+  // from here, else the conversation's last one (a run followed from another device).
+  const failed = failure && !running ? runFailure(failure.error) : null;
+  const unsent = lastSent.current ?? (lastUser?.kind === 'user' && lastUser.text.trim() ? { text: lastUser.text, images: [] } : null);
+  const retry = () => unsent && void submit(unsent.text, unsent.images, false);
+  // A blocked conversation its runtime can take up again (capability recover): the lost turn given up, then the
+  // message sent again. Nothing found to give up: the card stays (a new conversation is the way).
+  const [recovering, setRecovering] = useState(false);
+  const continueHere = async () => {
+    if (!current || recovering || sending) return;
+    setRecovering(true);
+    try {
+      const r = await api.spaceRecover(current);
+      if (r.result === 'not_needed') flash(t.agentSpace.runErrorNotRecovered);
+      else if (unsent) await submit(unsent.text, unsent.images, false);
+      else setFailure(null);
+    } catch {
+      flash(t.agentSpace.runErrorRecoverFailed);
+    } finally {
+      setRecovering(false);
+    }
+  };
+  const continueAnew = () => {
+    carried = { agent, text: unsent?.text ?? '', images: unsent?.images ?? [], helpers };
+    navigate(`/agents/new?agent=${encodeURIComponent(agent)}`, { state: fromListState() });
+  };
   const continueInKlatchly = () => current && navigate(`/agents/new?agent=${encodeURIComponent(agent)}&from=${encodeURIComponent(current)}`, { state: fromListState() });
 
   return (
@@ -614,7 +910,7 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
             </div>
           )}
           {items.map((it) => (
-            <ItemView key={it.id} item={it} agents={agents} lead={agent} />
+            <ItemView key={it.id} item={it} agents={agents} lead={agent} onAction={readOnly ? undefined : act} busy={sending || running} />
           ))}
           {showPending && pending && (
             <div className="msg own" data-testid="agents-pending">
@@ -634,6 +930,7 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
             <>
               {live.tools.length > 0 && <Tools tools={live.tools} agents={agents} />}
               {live.approval && <ApprovalCard approval={live.approval} agent={label} onAnswer={answer} />}
+              {live.questions?.map((q) => <ClarifyCard key={q.id} q={q} agent={label} onAnswer={clarify} />)}
               <div className="msg other" data-testid="agents-live">
                 <div className="bubble">
                   {live.text ? <Markdown text={live.text} /> : <span className="agents-thinking">{t.agentSpace.thinkingWith(label)}</span>}
@@ -643,6 +940,37 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
             </>
           )}
           {runKey && !live && <div className="agents-thinking">{t.agentSpace.thinkingWith(label)}</div>}
+          {failed && !readOnly && (
+            <div className="agents-run-error" role="alert" data-testid="agents-run-error" data-kind={failed.kind}>
+              <div className="agents-run-error-text">{t.agentSpace.runError[failed.kind](label)}</div>
+              {failed.kind === 'blocked' && can.recover && <div className="agents-run-error-hint">{t.agentSpace.runErrorLost(label)}</div>}
+              {failed.detail && (
+                <div className="agents-run-error-detail" data-testid="agents-run-error-detail">
+                  {failed.detail}
+                </div>
+              )}
+              <div className="agents-run-error-actions">
+                {failed.action === 'new' ? (
+                  <>
+                    {can.recover && current && (
+                      <button type="button" className="space-btn primary" data-testid="agents-run-error-continue" disabled={recovering || sending} onClick={() => void continueHere()}>
+                        {t.agentSpace.runErrorContinue}
+                      </button>
+                    )}
+                    <button type="button" className={can.recover && current ? 'space-btn' : 'space-btn primary'} data-testid="agents-run-error-new" disabled={recovering} onClick={continueAnew}>
+                      {t.agentSpace.runErrorNew}
+                    </button>
+                  </>
+                ) : (
+                  unsent && (
+                    <button type="button" className="space-btn" data-testid="agents-run-error-retry" disabled={sending} onClick={retry}>
+                      {t.agentSpace.runErrorRetry}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -709,7 +1037,7 @@ export function ConversationView({ sessionId, newAgent, seedFrom }: { sessionId?
               </svg>
             </button>
           ) : (
-            <button type="button" className="send-btn" aria-label={t.agentSpace.send} title={t.agentSpace.send} data-testid="agents-send" disabled={sending || running || (!text.trim() && !images.length)} onClick={send}>
+            <button type="button" className="send-btn" aria-label={t.agentSpace.send} title={t.agentSpace.send} data-testid="agents-send" disabled={sending || running || (!text.trim() && !images.length)} onClick={() => void send()}>
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                 <path d="M4 12l16-8-6 16-2.5-6.5z" fill="currentColor" />
               </svg>

@@ -97,9 +97,12 @@ const langFr = (code) => new Intl.DisplayNames(['fr'], { type: 'language' }).of(
     await btn.waitFor({ state: 'visible', timeout: 5000 });
     await btn.dispatchEvent('click');
     await received.locator('[data-testid=msg-translation-text]').waitFor({ timeout: 30000 });
-    const head = await received.locator('[data-testid=msg-translation] .translation-head span').textContent();
-    check(head === `Traduction · ${langFr(langs.readLangs[0])}`, `translation shown under the bubble (${head})`);
-    await received.locator('[data-testid=bubble]').hover();
+    const target = await received.locator('[data-testid=msg-translation]').getAttribute('data-target');
+    const head = await received.locator('[data-testid=msg-translation] .translation-head > span').textContent();
+    check(target === langs.readLangs[0] && /^Traduit /.test(head), `bubble turned over to its translation (${target}: ${head})`);
+    await page.waitForTimeout(600); // the turn
+    // Turned over, the front (the bubble) is out of the layout: the pointer rests on the back.
+    await received.locator('[data-testid=bubble-back]').hover();
     check((await btn.count()) === 0, 'no button while that translation shows');
     await shot(page, 'msgquick-translated');
     await received.locator('[data-testid=translation-close]').click();

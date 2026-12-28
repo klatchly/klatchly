@@ -25,13 +25,17 @@ const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING = 200;
 
 // 'auth': a sign-in; 'reg': an enrollment, bound to its code; 'stepup': a challenge of a session's step-up
-// (signin.ts), usable by that session only, never to sign in; 'add': a passkey added from Settings by a signed-in
-// session (signin.ts), usable by that session only.
+// (signin.ts), usable by that session only, never to sign in; 'appstepup': a paired app's step-up confirmed in a
+// browser sheet (appstepup.ts), bound to its ticket (by hash), never to sign in nor for a session's own step-up;
+// 'add': a passkey added from Settings by a signed-in session (signin.ts), usable by that session only.
 type Pending =
   | { kind: 'reg'; codeHash: string; expires: number }
   | { kind: 'auth'; expires: number }
   | { kind: 'stepup'; session: string; expires: number }
+  | { kind: 'appstepup'; ticket: string; expires: number }
   | { kind: 'add'; session: string; expires: number };
+/** What a passkey assertion is for: a sign-in, a session's step-up, or a paired app's ticket (its hash). */
+export type AssertionUse = { kind: 'auth' } | { kind: 'stepup'; session: string } | { kind: 'appstepup'; ticket: string };
 /** What a registration challenge is for: an enrollment code, or a session adding a passkey from Settings. */
 export type RegistrationUse = { kind: 'reg'; codeHash: string } | { kind: 'add'; session: string };
 const pending = new Map<string, Pending>();
@@ -44,6 +48,18 @@ function remember(challenge: string, p: Pending): void {
     if (!first.done) pending.delete(first.value);
   }
   pending.set(challenge, p);
+}
+
+/** Whether a remembered challenge was made for exactly this use (same kind, same session or ticket). */
+function sameUse(p: Pending, use: AssertionUse): boolean {
+  switch (use.kind) {
+    case 'auth':
+      return p.kind === 'auth';
+    case 'stepup':
+      return p.kind === 'stepup' && p.session === use.session;
+    case 'appstepup':
+      return p.kind === 'appstepup' && p.ticket === use.ticket;
+  }
 }
 
 /** Single use: the challenge is consumed whether or not it matches. */
@@ -100,7 +116,7 @@ export function rpIDFor(c: Context): string {
 }
 
 /** Options for a passkey assertion; the challenge is remembered for that use only. */
-export async function assertionOptions(use: { kind: 'auth' } | { kind: 'stepup'; session: string }, rpID = config().rpID) {
+export async function assertionOptions(use: AssertionUse, rpID = config().rpID) {
   const opts = await generateAuthenticationOptions({
     rpID,
     userVerification: 'required',
@@ -117,10 +133,10 @@ authRoutes.post('/auth/options', async (c) => {
 });
 
 /**
- * Verifies a passkey assertion against a challenge remembered for `use` (sign-in: 'auth' from /auth/options; step-up: 'stepup' of that session) and records its use (counter, last used). The credential's
+ * Verifies a passkey assertion against a challenge remembered for `use` (sign-in: 'auth' from /auth/options; step-up: 'stepup' of that session; a paired app's step-up: 'appstepup' of that ticket) and records its use (counter, last used). The credential's
  * id, or null.
  */
-export async function checkPasskey(raw: unknown, use: { kind: 'auth' } | { kind: 'stepup'; session: string } = { kind: 'auth' }): Promise<string | null> {
+export async function checkPasskey(raw: unknown, use: AssertionUse = { kind: 'auth' }): Promise<string | null> {
   const response = raw as AuthenticationResponseJSON | undefined;
   if (!response || typeof response !== 'object' || typeof response.id !== 'string') return null;
   const state = store.read();
@@ -131,7 +147,7 @@ export async function checkPasskey(raw: unknown, use: { kind: 'auth' } | { kind:
   try {
     verification = await verifyAuthenticationResponse({
       response,
-      expectedChallenge: (ch) => consume(ch, (p) => p.kind === use.kind && (p.kind !== 'stepup' || (use.kind === 'stepup' && p.session === use.session))),
+      expectedChallenge: (ch) => consume(ch, (p) => sameUse(p, use)),
       // Any of our sites (config.ts sites): the browser binds a passkey's RP ID to the page's own address.
       expectedOrigin: config().sites.map((x) => x.origin),
       expectedRPID: config().sites.map((x) => x.rpID),

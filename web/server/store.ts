@@ -18,19 +18,30 @@ export interface StoredSession {
   createdAt: number;
   lastSeen: number;
   authAt?: number; // last full sign-in or step-up (auth.ts STEP_UP_MS): sensitive changes need a recent one
+  appStepUpAt?: number; // a paired app only (method 'pairing'): its last step-up, confirmed with a passkey in a browser sheet (appstepup.ts)
   device?: string; // browser and system at sign-in (sessions.ts deviceSummary), for Settings → connected devices
   method?: SignInMethod; // how it was opened (absent: before this was kept, a passkey)
   kd?: string; // the browser's known-device id at sign-in (device.ts): void when this session is signed out from elsewhere
 }
 
-/** How a session was opened: a passkey (sign-in or enrollment), or the OIDC provider (sign-in or linking). */
-export type SignInMethod = 'passkey' | 'oidc';
+/**
+ * How a session was opened: a passkey (sign-in or enrollment), the OIDC provider (sign-in or linking), or a mobile
+ * app paired with a code from Settings (pairing.ts).
+ */
+export type SignInMethod = 'passkey' | 'oidc' | 'pairing';
 
 /** The OIDC identity linked with an enrollment code (oidc.ts): the only one, with KLATCHLY_OIDC_ALLOWED_SUB, that signs in. */
 export interface StoredOidc {
   iss: string;
   sub: string;
   linkedAt: string;
+}
+
+/** A mobile app's pairing code (pairing.ts): hashed, a few minutes, bound to the session that showed it. */
+export interface PairCode {
+  hash: string; // sha256 hex
+  expiresAt: number;
+  session: string; // the hash of the session that made it: one at a time per session, void when it is gone
 }
 
 export interface EnrollCode {
@@ -65,6 +76,7 @@ export interface State {
   credentials: StoredCredential[];
   sessions: StoredSession[];
   enrollCodes: EnrollCode[];
+  pairCodes?: PairCode[]; // one-time codes of a mobile app's pairing (pairing.ts), hashed, a few minutes
   push?: PushSubscription[];
   auth?: StoredAuth;
   deviceKey?: string; // base64url HMAC key of the "known device" cookies (device.ts)

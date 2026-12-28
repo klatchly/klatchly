@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, attachmentUrl, HttpError, mediaUrl } from './endpoints';
 import { findMessage } from './cache';
@@ -6,7 +6,7 @@ import { canReact, canReply, chatNetwork } from './caps';
 import { useConv, type Conv } from './convctx';
 import { defaultReaction, DOUBLE_TAP_REACTION, groupReactions, sendableKey, type ReactionGroup } from './reactions';
 import { allowedReactions } from './caps';
-import { dayKey, dayLabel, displaySender, fileSize, senderHue, snippet, timeOf } from './format';
+import { dayKey, dayLabel, displaySender, fileSize, senderHue, senderTone, snippet, timeOf } from './format';
 import { knownName } from './names';
 import type { Outgoing } from './pending';
 import type { Attachment, Message } from './types';
@@ -27,6 +27,9 @@ import { parseChannelsShare } from '../../server/wechatshare';
 import { mediaKey, mediaKind } from './gallery';
 import { coverWidth, durationLabel, mosaic, tileKind, type MosaicTile } from './albums';
 import { Lazy } from './lazy';
+import { FlipCard } from './FlipCard';
+import { doubleTapAction } from './gestures';
+import type { MessageFlip } from './extension';
 import { AiMenu } from './Composer';
 import type { ComposerApi, RewriteNote } from './extension';
 import { mediaTarget, saveName } from './attach';
@@ -35,6 +38,7 @@ import { FileIcon } from './FileIcon';
 import { saveFile, shareMode, useFileEntry } from './save';
 import { bubbleImage, smallImage } from './thumbs';
 import { LOOKUP_STALE_MS } from './persistcut';
+import { memberCount } from './members';
 
 /** Display names of the users a plain-text message mentions (rich bodies carry their own pills). */
 function mentionNames(conv: Conv, m: Message): string[] | undefined {
@@ -706,7 +710,7 @@ const OWN_GESTURE = 'a, button, video, audio, input, textarea, select, .inline-e
 let lastTouchAt = 0;
 const DOUBLE_TAP_MS = 400;
 
-/** Double-tap / double-click reaction: ❤️ (or the network's first allowed default), toggled. */
+/** Double-tap / double-click reaction where the build has no back for bubbles: ❤️ (or the network's first allowed default), toggled. */
 function quickReact(conv: Conv, m: Message): boolean {
   if (!DOUBLE_TAP_REACTION || m.isDeleted || !canReact(conv.chat)) return false;
   const key = defaultReaction(allowedReactions(conv.chat));
@@ -718,14 +722,39 @@ function quickReact(conv: Conv, m: Message): boolean {
 // Where a double-click means "select this word" (message text, quotes, file names): no reaction there.
 const TEXT_AREAS = '.text, .quote, .att-file, .link-card';
 
-/** Desktop double-click on the bubble outside its text toggles the default reaction. */
-function onBubbleDoubleClick(conv: Conv, m: Message, e: MouseEvent) {
+/** The build's back of bubbles: the first augmentation with a message.flip (extension.ts: MessageFlip). */
+const flipOf = (conv: Conv): MessageFlip | undefined => conv.augmentations.find((a) => a.message?.flip)?.message?.flip;
+
+/**
+ * Whether a message's bubble can turn over: a message with text, shown as text (not a call, a card, a WeChat share,
+ * nor while it is edited, sent or deleted).
+ */
+function backFor(conv: Conv, m: Message | undefined): Message | undefined {
+  if (!m || m.isDeleted || m.type === 'NOTICE' || !m.text?.trim() || conv.editing === m.id || m.sendStatus?.status === 'PENDING') return undefined;
+  if (isKindCard(m) || parseCallEvent(m.text)?.rich || parseChannelsShare(m)) return undefined;
+  return m;
+}
+
+/** A double-click / double-tap on a bubble: turn it over (the build's back), else the quick reaction (gestures.ts). */
+function doubleTap(conv: Conv, m: Message, back: Message | undefined): boolean {
+  const flip = flipOf(conv);
+  const action = doubleTapAction({ flip: !!flip, flippable: !!back, react: DOUBLE_TAP_REACTION && !m.isDeleted && canReact(conv.chat) });
+  if (action === 'flip') return flip!.toggle(conv.chatID, back!);
+  return action === 'react' && quickReact(conv, m);
+}
+
+/**
+ * Desktop double-click on the bubble: turns it over (anywhere but its links, buttons and players: the word under the
+ * pointer is not selected, a drag or the menu's Select text still selects); without a back in the build, outside
+ * the text only, the quick reaction.
+ */
+function onBubbleDoubleClick(conv: Conv, m: Message, back: Message | undefined, e: MouseEvent) {
   if (performance.now() - lastTouchAt < 800) return; // synthesized after a double-tap: already handled
   const target = e.target as Element;
-  if (target.closest(OWN_GESTURE) || target.closest(TEXT_AREAS)) return;
+  if (target.closest(OWN_GESTURE) || (!flipOf(conv) && target.closest(TEXT_AREAS))) return;
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && sel.toString().trim() && !e.currentTarget.contains(sel.anchorNode)) return;
-  if (quickReact(conv, m)) sel?.removeAllRanges();
+  if (doubleTap(conv, m, back)) sel?.removeAllRanges();
 }
 /**
  * Right-click on a bubble: the message menu at the pointer instead of the browser's. The browser menu
@@ -749,16 +778,22 @@ function attIndex(el: Element): number | undefined {
   return v === undefined ? undefined : Number(v);
 }
 
-/** No word selection from the double-click itself outside the text (time, padding, media frame). */
-function onBubbleMouseDown(e: MouseEvent) {
-  if (e.detail >= 2 && DOUBLE_TAP_REACTION && !(e.target as Element).closest(`${OWN_GESTURE}, ${TEXT_AREAS}`)) e.preventDefault();
+/**
+ * No word selection from the double-click itself: anywhere on a bubble that turns over, else outside the text (time,
+ * padding, media frame).
+ */
+function onBubbleMouseDown(e: MouseEvent, flips: boolean) {
+  if (e.detail < 2) return;
+  const target = e.target as Element;
+  if (flips ? !target.closest(OWN_GESTURE) : DOUBLE_TAP_REACTION && !target.closest(`${OWN_GESTURE}, ${TEXT_AREAS}`)) e.preventDefault();
 }
 
 /**
- * Long-press opens the action sheet, a right swipe starts a reply, a double-tap reacts (touch only). In an
- * album, `pick` gives the message of the tile under the finger: all three act on that item.
+ * Long-press opens the action sheet, a right swipe starts a reply, a double-tap turns the bubble over (or reacts,
+ * without a back in the build; touch only). In an album, `pick` gives the message of the tile under the finger: the
+ * sheet, the reply and the reaction act on that item; `backOf` gives the message whose back the bubble shows.
  */
-function useTouchActions(conv: Conv, m: Message | undefined, pick?: (el: Element) => Message | undefined) {
+function useTouchActions(conv: Conv, m: Message | undefined, pick?: (el: Element) => Message | undefined, backOf: (m: Message) => Message | undefined = (x) => backFor(conv, x)) {
   const st = useRef<{ m: Message; x: number; y: number; at: number; timer?: number; dx: number; locked: boolean; fired: boolean; moved: boolean; own: boolean; link?: string; att?: number } | null>(null);
   const lastTap = useRef<{ x: number; y: number; at: number } | null>(null);
   const [dx, setDx] = useState(0);
@@ -791,7 +826,7 @@ function useTouchActions(conv: Conv, m: Message | undefined, pick?: (el: Element
     const p = lastTap.current;
     if (p && now - p.at < DOUBLE_TAP_MS && Math.abs(p.x - s.x) < 30 && Math.abs(p.y - s.y) < 30) {
       lastTap.current = null;
-      quickReact(conv, s.m);
+      doubleTap(conv, s.m, backOf(s.m));
     } else lastTap.current = { x: s.x, y: s.y, at: now };
   };
   return {
@@ -846,6 +881,49 @@ function useTouchActions(conv: Conv, m: Message | undefined, pick?: (el: Element
   };
 }
 
+type CardProps = { m: Message; back: Message | undefined; own: boolean; pressing: boolean; children: ReactNode } & HTMLAttributes<HTMLDivElement>;
+
+/**
+ * The bubble as a card (FlipCard): its back is the build's (MessageFlip) for a message that has one (`back`), its face
+ * the augmentation's state. Without a back in the build, the front alone. Rendered under a key that says which (the
+ * augmentation's hook is called only in the first).
+ */
+function BubbleCard({ flip, ...p }: CardProps & { flip: MessageFlip | undefined }) {
+  return flip ? <TurningCard key="flip" flip={flip} {...p} /> : <PlainCard key="plain" {...p} />;
+}
+
+function PlainCard({ m: _m, back: _b, own, pressing, children, ...rest }: CardProps) {
+  return (
+    <FlipCard side="front" own={own} pressing={pressing} {...rest}>
+      {children}
+    </FlipCard>
+  );
+}
+
+function TurningCard({ flip, m, back, own, pressing, children, ...rest }: CardProps & { flip: MessageFlip }) {
+  const conv = useConv();
+  const st = flip.useFlip(conv.chatID, back ?? m);
+  const Back = flip.Back;
+  return (
+    <FlipCard
+      side={back && st.flipped ? 'back' : 'front'}
+      busy={!!back && st.busy}
+      own={own}
+      pressing={pressing}
+      back={
+        back && (
+          <Lazy failed={null}>
+            <Back chatID={conv.chatID} m={back} own={own} />
+          </Lazy>
+        )
+      }
+      {...rest}
+    >
+      {children}
+    </FlipCard>
+  );
+}
+
 /** The augmentations' lines under a message's text (extension.ts: message.Below), e.g. its translation. */
 function Below({ m, own }: { m: Message; own: boolean }) {
   const conv = useConv();
@@ -894,8 +972,8 @@ function Actions({ m }: { m: Message }) {
           </svg>
         </button>
       )}
-      {canReply(conv.chat) && (
-        <button type="button" className="icon-btn small" aria-label={t.msg.reply} title={t.msg.reply} data-testid="msg-reply" onClick={() => conv.reply(m)}>
+      {canReply(conv.chat) && !conv.inThread && (
+        <button type="button" className="icon-btn small" aria-label={conv.chat?.threads ? t.menu.replyInThread : t.msg.reply} title={conv.chat?.threads ? t.menu.replyInThread : t.msg.reply} data-testid="msg-reply" onClick={() => conv.reply(m)}>
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path d="M10 8 5 12l5 4M5 12h9a5 5 0 0 1 5 5v1" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -919,7 +997,8 @@ function Ticks({ readBy, deliveredTo, isGroup }: { readBy: string; deliveredTo?:
   const t = useT();
   const ids = readBy ? readBy.split(',') : [];
   const delivered = !ids.length && !!deliveredTo;
-  const others = Math.max(1, (conv.chat?.participants?.total ?? 2) - 1);
+  // Everyone else: the members when known, else at least those listed (a partial list).
+  const others = Math.max(1, (memberCount(conv.chat?.participants) ?? (conv.chat?.participants?.items?.length || 2)) - 1);
   const all = ids.length > 0 && (!isGroup || ids.length >= others);
   const label = ids.length
     ? isGroup
@@ -1084,14 +1163,15 @@ function AlbumItem({ ms, isGroup, sameSender, separator, unreadSep, readBy, deli
     const id = el.closest<HTMLElement>('[data-tile-mid]')?.dataset.tileMid;
     return id ? ms.find((m) => m.id === id) : undefined;
   };
-  const touch = useTouchActions(conv, head, pick);
+  const cap = head.text ? head : undefined;
+  const back = backFor(conv, cap);
+  const touch = useTouchActions(conv, head, pick, () => back);
   const [hot, setHot] = useState<string>();
   const tiles = ms.flatMap((m) => (m.attachments ?? []).map((a, i) => ({ m, a, i })));
   const lay = mosaic(tiles.length, tiles.slice(0, 3).map((x) => ratioOf(x.a)));
   const shown = tiles.slice(0, lay.tiles.length);
   // Reactions of the items behind "+N" show on that tile.
   const hiddenReacted = [...new Set(tiles.slice(lay.tiles.length).map((x) => x.m))].filter((m) => m.reactions?.length);
-  const cap = head.text ? head : undefined;
   const target = ms.find((m) => m.id === hot) ?? head;
   const tinted = isGroup && !own && !!head.senderID;
   const lit = !!conv.highlight && ms.some((m) => m.id === conv.highlight);
@@ -1102,21 +1182,25 @@ function AlbumItem({ ms, isGroup, sameSender, separator, unreadSep, readBy, deli
       {unreadSep}
       <div
         className={`msg ${own ? 'own' : 'other'} ${tinted ? 'tinted' : ''} ${sameSender ? 'cont' : ''} ${lit ? 'flash' : ''} ${cap && conv.editing === cap.id ? 'editing' : ''}`}
-        style={tinted ? ({ '--sh': senderHue(head.senderID, conv.chat?.participants) } as CSSProperties) : undefined}
+        data-tone={tinted ? senderTone(head.senderID, conv.chat?.participants) : undefined}
         data-mid={head.id}
         data-album={tiles.length}
         data-testid="msg"
       >
         {touch.dx > 0 && <span className="swipe-hint" style={{ opacity: touch.dx / 60 }} aria-hidden="true">↩</span>}
         <div className="bubble-row" style={touch.dx ? { transform: `translateX(${touch.dx}px)` } : undefined}>
-          <div
-            className={`bubble album-bubble ${touch.pressing ? 'pressing' : ''}`}
-            data-testid="bubble"
-            onDoubleClick={(e) => onBubbleDoubleClick(conv, pick(e.target as Element) ?? head, e)}
+          <BubbleCard
+            flip={flipOf(conv)}
+            m={head}
+            back={back}
+            own={own}
+            pressing={touch.pressing}
+            onDoubleClick={(e) => onBubbleDoubleClick(conv, pick(e.target as Element) ?? head, back, e)}
             onContextMenu={(e) => onBubbleContextMenu(conv, pick(e.target as Element) ?? head, e)}
-            onMouseDown={onBubbleMouseDown}
+            onMouseDown={(e) => onBubbleMouseDown(e, !!back && !!flipOf(conv))}
             {...touch.handlers}
           >
+          <div className={`bubble album-bubble ${touch.pressing ? 'pressing' : ''}`} data-testid="bubble">
             {isGroup && !own && !sameSender && displaySender(head) && <div className="sender">{displaySender(head)}</div>}
             {head.linkedMessageID && <ReplyQuote chatID={conv.chatID} id={head.linkedMessageID} onClick={() => conv.jumpTo(head.linkedMessageID!)} />}
             <div
@@ -1160,6 +1244,7 @@ function AlbumItem({ ms, isGroup, sameSender, separator, unreadSep, readBy, deli
               {own && readBy !== undefined && <Ticks readBy={readBy} deliveredTo={deliveredTo} isGroup={isGroup} />}
             </div>
           </div>
+          </BubbleCard>
           <Actions m={target} />
         </div>
       </div>
@@ -1276,29 +1361,43 @@ export const MessageItem = memo(function MessageItem({
   const kind = !m.isDeleted && conv.editing !== m.id && isKindCard(m);
   // A WeChat Channels video (server/wechatshare.ts): a card, its text only the description.
   const channels = m.isDeleted || conv.editing === m.id || call || kind ? null : parseChannelsShare(m);
+  const back = backFor(conv, m);
   return (
     <div className="msg-wrap">
       {separator}
       {unreadSep}
       <div
         className={`msg ${own ? 'own' : 'other'} ${tinted ? 'tinted' : ''} ${sameSender ? 'cont' : ''} ${conv.highlight === m.id ? 'flash' : ''} ${m.reactions?.length ? 'has-reactions' : ''} ${conv.editing === m.id ? 'editing' : ''}`}
-        style={tinted ? ({ '--sh': senderHue(m.senderID, conv.chat?.participants) } as CSSProperties) : undefined}
+        data-tone={tinted ? senderTone(m.senderID, conv.chat?.participants) : undefined}
         data-mid={m.id}
         data-testid="msg"
       >
         {touch.dx > 0 && <span className="swipe-hint" style={{ opacity: touch.dx / 60 }} aria-hidden="true">↩</span>}
         <div className="bubble-row" style={touch.dx ? { transform: `translateX(${touch.dx}px)` } : undefined}>
+          <BubbleCard
+            flip={flipOf(conv)}
+            m={m}
+            back={back}
+            own={own}
+            pressing={touch.pressing}
+            onDoubleClick={(e) => onBubbleDoubleClick(conv, m, back, e)}
+            onContextMenu={m.isDeleted || pending ? undefined : (e) => onBubbleContextMenu(conv, m, e)}
+            onMouseDown={(e) => onBubbleMouseDown(e, !!back && !!flipOf(conv))}
+            {...touch.handlers}
+          >
           <div
             className={`bubble ${m.isDeleted ? 'deleted' : ''} ${!m.isDeleted && stickerOnly(m) ? 'sticker-only' : ''} ${failed ? 'failed' : ''} ${touch.pressing ? 'pressing' : ''}`}
             data-testid="bubble"
-            onDoubleClick={(e) => onBubbleDoubleClick(conv, m, e)}
-            onContextMenu={m.isDeleted || pending ? undefined : (e) => onBubbleContextMenu(conv, m, e)}
-            onMouseDown={onBubbleMouseDown}
-            {...touch.handlers}
           >
             {isGroup && !own && !sameSender && displaySender(m) && <div className="sender">{displaySender(m)}</div>}
-            {m.linkedMessageID && !m.isDeleted && (
+            {/* A thread reply's link is only its thread's previous message (the bridge's fallback): no quote. */}
+            {m.linkedMessageID && !m.isDeleted && !m.threadRootID && (
               <ReplyQuote chatID={conv.chatID} id={m.linkedMessageID} onClick={() => conv.jumpTo(m.linkedMessageID!)} />
+            )}
+            {m.threadRootID && m.alsoInChannel && !conv.inThread && conv.openThread && (
+              <button type="button" className="in-thread" data-testid="msg-in-thread" onClick={() => conv.openThread!(m.threadRootID!)}>
+                {t.conv.inThread}
+              </button>
             )}
             {m.isDeleted ? (
               <div className="text deleted-text" data-testid="msg-deleted">{t.msg.deleted}</div>
@@ -1330,10 +1429,48 @@ export const MessageItem = memo(function MessageItem({
               {own && !pending && !failed && !m.isDeleted && readBy !== undefined && <Ticks readBy={readBy} deliveredTo={deliveredTo} isGroup={isGroup} />}
             </div>
           </div>
+          </BubbleCard>
           {!m.isDeleted && !pending && <Actions m={m} />}
         </div>
         <Reactions m={m} own={own} />
+        {!conv.inThread && <ThreadSummaryRow m={m} own={own} />}
       </div>
     </div>
   );
 });
+
+/** Under a thread's root in the main timeline: how many replies, who, when; opens the thread. */
+function ThreadSummaryRow({ m, own }: { m: Message; own: boolean }) {
+  const conv = useConv();
+  const t = useT();
+  const s = m.threadSummary;
+  if (!s || s.count < 1 || m.threadRootID || !conv.openThread || m.isDeleted) return null;
+  const names = s.participants.map((p) => (p.isSelf ? t.common.you : (p.name ?? conv.nameOf(p.id))));
+  const label = [t.conv.threadReplies(s.count), s.lastReplyAt ? t.conv.threadLast(replyWhen(s.lastReplyAt)) : ''].filter(Boolean).join(' · ');
+  return (
+    <button
+      type="button"
+      className={`thread-summary ${own ? 'own' : ''} ${s.unread ? 'unread' : ''}`}
+      data-testid="thread-summary"
+      aria-label={`${t.conv.threadOpen}: ${label}${names.length ? ` (${names.join(', ')})` : ''}`}
+      title={names.join(', ')}
+      onClick={() => conv.openThread!(m.id)}
+    >
+      <span className="thread-faces" aria-hidden="true">
+        {s.participants.slice(0, 3).map((p, i) => (
+          <span key={p.id} className="thread-face" style={{ '--sh': senderHue(p.id, conv.chat?.participants) } as CSSProperties}>
+            {initialOf(names[i] ?? '')}
+          </span>
+        ))}
+      </span>
+      <span className="thread-count">{t.conv.threadReplies(s.count)}</span>
+      {s.unread ? <span className="thread-new">{t.conv.threadUnread(s.unread)}</span> : null}
+      {s.lastReplyAt && <span className="thread-last">{t.conv.threadLast(replyWhen(s.lastReplyAt))}</span>}
+    </button>
+  );
+}
+
+/** When the last reply came: its time today, else its day and time. */
+const replyWhen = (iso: string) => (dayKey(iso) === dayKey(new Date().toISOString()) ? timeOf(iso) : `${dayLabel(iso)} ${timeOf(iso)}`);
+
+const initialOf = (name: string) => (Array.from(name.trim())[0] ?? '?').toUpperCase();

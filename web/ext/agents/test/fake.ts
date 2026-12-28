@@ -4,6 +4,8 @@ import type {
   ConversationItem,
   InboundMessage,
   InboundResult,
+  RunClarifyAnswer,
+  RunClarifyEvent,
   RunEvent,
   RuntimeAgent,
   RuntimeConversation,
@@ -19,7 +21,7 @@ import { setRuntimes } from '../server/runtimes.js';
 
 export type AgentSpec = Partial<RuntimeAgent> & { id: string };
 
-export const ALL: AgentRuntimeFeatures = { conversations: true, streaming: true, stop: true, organize: true, images: true, approvals: true, helpers: true, inbound: true, tools: true, mainAgent: null };
+export const ALL: AgentRuntimeFeatures = { conversations: true, streaming: true, stop: true, organize: true, images: true, approvals: true, helpers: true, inbound: true, tools: true, mainAgent: null, clarify: true, archive: true, recover: true };
 export const NONE: AgentRuntimeFeatures = { conversations: false, streaming: false, stop: false, organize: false, images: false, approvals: false, helpers: false, inbound: false, tools: false, mainAgent: null };
 
 const agentOf = (a: AgentSpec): RuntimeAgent => ({ label: a.id, description: null, helpers: [], space: true, inbox: null, instructions: null, ...a });
@@ -30,10 +32,14 @@ export interface FakeRun {
   id: string;
   message: RuntimeMessage;
   helpers: readonly string[];
-  emit: (ev: RunEvent) => void;
+  /** A run event, or (capability clarify) one of its questions, given to the consumer's onClarify at once. */
+  emit: (ev: RunEvent | RunClarifyEvent) => void;
   end: (e?: Error) => void;
   stops: number;
   approvals: string[];
+  /** Capability clarify: the answers given (question id, answer). `clarifyFails`: the next answer fails with it. */
+  answers: { id: string; answer: RunClarifyAnswer }[];
+  clarifyFails?: number;
 }
 
 export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<AgentRuntimeFeatures> = {}) {
@@ -58,6 +64,14 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
   };
   const calls: { op: string; agent?: string; id?: string; body?: unknown }[] = [];
   const runs: FakeRun[] = [];
+  /** Capability archive: archived conversations (kept, no longer listed; get still finds them). */
+  const archived = new Set<string>();
+  /** Capability recover: what recover answers for a conversation (absent: not_needed; a number: fails with it). */
+  const recovering = new Map<string, 'recovered' | 'not_needed' | number>();
+  /** A conversation whose remove / archive fails with this status. */
+  const failing = new Map<string, number>();
+  /** Titles the runtime refuses (400, as Hermes for a title another session has): nothing else of the call is set. */
+  const takenTitles = new Set<string>();
   let inbound: ((m: InboundMessage) => Promise<InboundResult>) | undefined;
   let followUp: ((f: RuntimeFollowUp) => void) | undefined;
   let completion: (agent: string, messages: { role: string; content: string }[]) => Promise<string> = async () => {
@@ -93,7 +107,7 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
           conversations: {
             list: async (agent) => {
               if (down.has(agent)) throw err(503);
-              return [...convs.values()].filter((x) => x.agent === agent).map((x) => x.c);
+              return [...convs.values()].filter((x) => x.agent === agent && !archived.has(x.c.id)).map((x) => x.c);
             },
             create: async (agent, cid) => {
               calls.push({ op: 'create', agent, id: cid });
@@ -101,12 +115,13 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
               convs.set(cid, { agent, c, items: [] });
               return c;
             },
-            get: async (agent, cid) => convs.get(cid)?.agent === agent ? convs.get(cid)!.c : null,
+            get: async (agent, cid) => (convs.get(cid)?.agent === agent ? { ...convs.get(cid)!.c, ...(archived.has(cid) ? { archived: true } : {}) } : null),
             ...(f.organize
               ? {
                   update: async (agent: string, cid: string, patch: { title?: string; pinned?: boolean }) => {
                     calls.push({ op: 'update', agent, id: cid, body: patch });
                     const x = conv(agent, cid);
+                    if (patch.title !== undefined && takenTitles.has(patch.title)) throw err(400);
                     if (patch.title !== undefined) x.c.title = patch.title || null;
                     if (patch.pinned !== undefined) x.c.pinned = patch.pinned;
                     return x.c;
@@ -115,8 +130,31 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
               : {}),
             remove: async (agent, cid) => {
               conv(agent, cid);
+              if (failing.has(cid)) throw err(failing.get(cid)!);
               convs.delete(cid);
+              archived.delete(cid);
             },
+            ...(f.archive
+              ? {
+                  archive: async (agent: string, cid: string) => {
+                    calls.push({ op: 'archive', agent, id: cid });
+                    conv(agent, cid);
+                    if (failing.has(cid)) throw err(failing.get(cid)!);
+                    archived.add(cid);
+                  },
+                }
+              : {}),
+            ...(f.recover
+              ? {
+                  recover: async (agent: string, cid: string) => {
+                    calls.push({ op: 'recover', agent, id: cid });
+                    conv(agent, cid);
+                    const r = recovering.get(cid) ?? 'not_needed';
+                    if (typeof r === 'number') throw err(r);
+                    return r;
+                  },
+                }
+              : {}),
             history: async (agent, cid) => {
               const o = others.get(cid);
               if (o && o.agent === agent) return [...o.items];
@@ -142,6 +180,7 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
               calls.push({ op: 'send', agent, id: cid, body: { message, helpers: opts.helpers } });
               const queue: (RunEvent | { end: true; e?: Error })[] = [];
               let wake: (() => void) | undefined;
+              let onClarify: ((e: RunClarifyEvent) => void) | undefined;
               const run: FakeRun = {
                 agent,
                 id: cid,
@@ -149,7 +188,9 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
                 helpers: opts.helpers,
                 stops: 0,
                 approvals: [],
+                answers: [],
                 emit: (ev) => {
+                  if (ev.type === 'clarify' || ev.type === 'clarified') return void onClarify?.(ev);
                   queue.push(ev);
                   wake?.();
                 },
@@ -177,6 +218,24 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
                 events: events(),
                 ...(f.stop ? { stop: async () => void run.stops++ } : {}),
                 ...(f.approvals ? { approve: async (choice: 'once' | 'deny') => void run.approvals.push(choice) } : {}),
+                ...(f.clarify
+                  ? {
+                      onClarify: (h: ((e: RunClarifyEvent) => void) | undefined) => void (onClarify = h),
+                      // A runtime may settle the question (clarified) before the call returns, even one it refuses
+                      // (409: expired or answered elsewhere): the consumer goes by the call's result.
+                      clarify: async (qid: string, answer: RunClarifyAnswer) => {
+                        const fail = run.clarifyFails;
+                        if (fail) {
+                          run.clarifyFails = undefined;
+                          if (fail === 409) run.emit({ type: 'clarified', id: qid });
+                          throw err(fail);
+                        }
+                        run.answers.push({ id: qid, answer });
+                        run.emit({ type: 'clarified', id: qid });
+                        await new Promise((r) => setTimeout(r, 5));
+                      },
+                    }
+                  : {}),
               };
             },
           },
@@ -212,6 +271,22 @@ export function fakeRuntime(id: string, specs: AgentSpec[], features: Partial<Ag
     addConversation: (agent: string, c: Partial<RuntimeConversation> & { id: string }) =>
       void convs.set(c.id, { agent, c: { title: null, preview: null, lastActive: Date.now(), messages: 0, pinned: false, ...c }, items: [] }),
     conversations: () => [...convs.values()],
+    /** Archived conversations (capability archive). */
+    archived: () => [...archived],
+    /** A conversation archived in the runtime's own interface (not through Klatchly). */
+    archiveElsewhere: (cid: string) => void archived.add(cid),
+    /** remove / archive of a conversation fail with `status` (null: work again). */
+    failOn: (cid: string, status: number | null) => void (status === null ? failing.delete(cid) : failing.set(cid, status)),
+    /** A title update refuses this title (400) and sets nothing else. */
+    takeTitle: (title: string) => void takenTitles.add(title),
+    /** What recover answers for that conversation (capability recover). */
+    setRecover: (cid: string, r: 'recovered' | 'not_needed' | number) => void recovering.set(cid, r),
+    resetFailures: () => {
+      recovering.clear();
+      failing.clear();
+      takenTitles.clear();
+      archived.clear();
+    },
     /** A conversation started elsewhere (listOther), with its history. */
     addOther: (agent: string, c: Partial<RuntimeConversation> & { id: string; source: string }, items?: ConversationItem[]) =>
       void others.set(c.id, { agent, c: { title: null, preview: null, lastActive: Date.now(), messages: 0, pinned: false, ...c }, items: items ?? others.get(c.id)?.items ?? [] }),

@@ -10,6 +10,7 @@ import { readAfterReply, readChat } from './reading.js';
 import type { ConnectorModule } from './registry.js';
 import { connectorFor, connectorForAccount, connectors, failureOf, from } from './sources.js';
 import { sharedRead } from './inflight.js';
+import { readThread, withThread, withThreads } from './threads.js';
 
 // Allowlisted relay. Each route is validated here, then maps to exactly one method of the connector that owns
 // the chat (sources.ts; Beeper: one Desktop API call); nothing is passed through generically. Lists and searches
@@ -311,9 +312,25 @@ relay.get('/chats/:id/messages', async (c) => {
   const source = owner(c, id);
   if (source instanceof Response) return source;
   try {
-    return c.json(await shared(c, () => source.messages(id, q)));
+    // Thread replies noted, roots with their summary (threads.ts).
+    return c.json(withThreads(id, await shared(c, () => source.messages(id, q))));
   } catch (e) {
     return fail(c, e, '/chats/:id/messages', source);
+  }
+});
+
+// A thread: its root and replies, oldest first (threads.ts; a connector without threads: 409).
+relay.get('/chats/:id/threads/:rid/messages', async (c) => {
+  const id = c.req.param('id');
+  const rid = c.req.param('rid');
+  if (!validId(id) || !validId(rid)) return badRequest(c);
+  const source = owner(c, id);
+  if (source instanceof Response) return source;
+  if (!source.threads) return unsupported(c);
+  try {
+    return c.json(await shared(c, () => readThread(source, id, rid)));
+  } catch (e) {
+    return fail(c, e, '/chats/:id/threads/:rid/messages', source);
   }
 });
 
@@ -359,8 +376,8 @@ relay.post('/chats/:id/messages', smallBody, async (c) => {
   const id = c.req.param('id');
   const body = await jsonObject(c);
   if (!validId(id) || !body) return badRequest(c);
-  if (Object.keys(body).some((k) => k !== 'text' && k !== 'replyToMessageID' && k !== 'attachment')) return badRequest(c);
-  const { text, replyToMessageID } = body;
+  if (Object.keys(body).some((k) => k !== 'text' && k !== 'replyToMessageID' && k !== 'attachment' && k !== 'threadRootID')) return badRequest(c);
+  const { text, replyToMessageID, threadRootID } = body;
   const attachment = body.attachment === undefined ? undefined : parseAttachment(body.attachment);
   if (attachment === null) return badRequest(c);
   if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return badRequest(c);
@@ -369,8 +386,11 @@ relay.post('/chats/:id/messages', smallBody, async (c) => {
   if (replyToMessageID !== undefined && (typeof replyToMessageID !== 'string' || !validId(replyToMessageID))) {
     return badRequest(c);
   }
+  if (threadRootID !== undefined && (typeof threadRootID !== 'string' || !validId(threadRootID))) return badRequest(c);
   const source = owner(c, id);
   if (source instanceof Response) return source;
+  // A reply in a thread: only to a connector with threads (connector.ts ThreadSupport).
+  if (threadRootID !== undefined && !source.threads) return unsupported(c);
   // A file goes only to a chat of the connector that took the upload.
   if (attachment && !takesUploads(source)) return unsupported(c);
   if (attachment && !uploadFits(attachment.uploadID, source)) return badRequest(c);
@@ -379,6 +399,7 @@ relay.post('/chats/:id/messages', smallBody, async (c) => {
       ...(hasText ? { text: text as string } : {}),
       ...(replyToMessageID ? { replyToMessageID: replyToMessageID as string } : {}),
       ...(attachment ? { attachment } : {}),
+      ...(threadRootID ? { threadRootID: threadRootID as string } : {}),
     });
     // Where replying always tells (receipts.replyTells), a discreet chat is now read for real; not awaited.
     void readAfterReply(source, id);
@@ -425,7 +446,7 @@ relay.get('/chats/:id/messages/:mid', async (c) => {
   const source = owner(c, id);
   if (source instanceof Response) return source;
   try {
-    return c.json(await shared(c, () => source.message(id, mid)));
+    return c.json(withThread(id, await shared(c, () => source.message(id, mid))));
   } catch (e) {
     return fail(c, e, '/chats/:id/messages/:mid', source);
   }

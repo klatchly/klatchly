@@ -35,8 +35,19 @@ export type ModuleType = 'connector' | 'space' | 'augmentation' | 'provider';
  * accounts step by step (ConnectorShape.login). 2.8: a login checking whether it went through after its source was
  * lost mid-step (LoginSession.verifying). 2.9: browserPresence / onBrowserPresence. 2.10: a message's id and its
  * attachments described (ReadMessage.id, ReadMessage.media, ReadAttachment, READ_MEDIA_MAX; READ_IMAGE_MAX exported).
+ * 2.11: ChatSources.searchChats. 2.12: what an agent posts may carry a priority, buttons and files
+ * (InboundMessage.priority / actions / attachments, INBOUND_LIMITS) and a notification may be silent (Payload.silent).
+ * 2.13: a run may ask the user questions (capability clarify: RunClarify, RunClarifyEvent, RuntimeRun.onClarify /
+ * clarify, CLARIFY_LIMITS). 2.14: a conversation can be archived (capability archive: RuntimeConversations.archive).
+ * 2.18: a conversation refused after a turn its runtime lost can be taken up again (capability recover:
+ * RuntimeConversations.recover).
+ * 2.19: the back of a message's bubble, turned to by a double-click / double-tap (AugmentationUI.message.flip).
+ * 2.20: threads (Message.threadRootID, alsoInChannel, threadSummary; Chat.threads; Outgoing.threadRootID;
+ * ConnectorShape.threads: ThreadSupport, ThreadPage, ThreadSummary).
+ * 2.21: a package's sends can be changed: ChatSender.edit and ChatSender.deleteMessage (one of the user's own
+ * messages, edited or deleted for everyone through the chat's connector).
  */
-export const EXTENSION_API = '2.11.0';
+export const EXTENSION_API = '2.21.0';
 
 /** What an augmentation sees: only what the user hands it ('on-demand'), or every upstream event ('events'). */
 export type AugmentationScope = 'on-demand' | 'events';

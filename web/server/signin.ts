@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { canRemovePasskey, canUnlinkOidc, oidcReady, passkeyLabel, stepUpMethods } from './auth.js';
 import { clientIp, store, type Env } from './context.js';
+import { config } from './config.js';
 import { forgetDevices, markKnownDevice } from './device.js';
 import { log } from './log.js';
 import { RateLimiter } from './ratelimit.js';
@@ -60,7 +61,7 @@ function describe(c: Context<Env>) {
     .filter((s) => liveSession(s, now))
     .sort((a, b) => Number(b.hash === me) - Number(a.hash === me) || b.lastSeen - a.lastSeen)
     .map((s) => ({ id: sessionId(s.hash), createdAt: s.createdAt, lastSeen: s.lastSeen, expiresAt: sessionExpiry(s), device: s.device ?? null, method: s.method ?? 'passkey', current: s.hash === me }));
-  return { mode: 'passkey' as const, passkeys, devices, oidc: oidcSettings(), stepUp: stepUpInfo(c) };
+  return { mode: 'passkey' as const, passkeys, devices, oidc: oidcSettings(), stepUp: stepUpInfo(c), mobileApp: config().mobileApp };
 }
 
 /** The change needs a recent sign-in or step-up (auth.ts STEP_UP_MS). */

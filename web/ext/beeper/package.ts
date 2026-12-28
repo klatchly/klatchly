@@ -6,7 +6,7 @@ import type { PackageInfo } from '#core/extension.js';
 
 export const beeperPackage = {
   id: 'beeper',
-  version: '1.5.1',
+  version: '1.6.0',
   // 1.25: no default connector (owns, ownsAccount and longReactionKey declared; the client half's traits). 1.26: its
   // reads stop with the browser requests waiting on them (upstreamSignal). 2.1: its Matrix rooms in New chat, links and
   // the chat menu (ConnectorUI.newChat, links, chatActions). 2.4: beeper-server signed in again from the app (the
@@ -15,7 +15,9 @@ export const beeperPackage = {
   // 2.7: its accounts reconnected from Settings → Networks through their bridges (ConnectorShape.login), and the local
   // bridges' logins that need a sign-in on the accounts page (accountStatus). 2.8: a login whose long wait or form
   // meets a lost connection (beeper-server restarting) checked rather than failed at once (LoginSession.verifying).
-  klatchly: '^2.8',
+  // 2.20: threads in Slack's chats and any whose network has threads but no replies (ConnectorShape.threads,
+  // server/threads.ts).
+  klatchly: '^2.20',
   // KLATCHLY_UPSTREAM (default http://beeper-server:23373) and KLATCHLY_TOKEN_FILE (default the beeper_token docker
   // secret) have defaults; the token file itself is checked by the module. KLATCHLY_BEEPER_INAPP_SETUP (default on;
   // 0 turns off the in-app sign-in and verification, Settings → Beeper then only shows the state).

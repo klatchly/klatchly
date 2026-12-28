@@ -45,6 +45,8 @@ interface Settings {
   devices: Device[];
   oidc?: Provider | null;
   stepUp: StepUpState;
+  /** Pairing a mobile app is on (KLATCHLY_MOBILE_APP): otherwise its section is hidden. */
+  mobileApp?: boolean;
 }
 
 const api = {
@@ -56,7 +58,16 @@ const api = {
   signOut: (id: string) => request<Settings>('DELETE', `/auth/sessions/${encodeURIComponent(id)}`),
   signOutOthers: () => request<Settings>('POST', '/auth/sessions/revoke-others'),
   unlink: () => request<Settings>('DELETE', '/auth/oidc'),
+  pair: () => request<Pairing>('POST', '/auth/pair'),
+  cancelPair: () => request<{ ok: true }>('DELETE', '/auth/pair'),
 };
+
+/** POST /api/auth/pair (server/pairing.ts): the QR code of a one-time link for the mobile app. */
+interface Pairing {
+  qr: string;
+  link: string;
+  expiresAt: number;
+}
 
 /** A passkey added this recently is announced on the row (and was pushed to the other devices when it was). */
 const RECENT_MS = 14 * 24 * 3600_000;
@@ -98,6 +109,11 @@ export function SignInRow() {
   // The name of the passkey being added on this device (open while set).
   const [adding, setAdding] = useState<string>();
   const [ask, setAsk] = useState<{ text: string; testid: string; go: () => Promise<Settings> }>();
+  // The pairing code shown (and the paired devices when it was asked for: a new one closes it), and the time now.
+  const [pairing, setPairing] = useState<Pairing & { known: string[] }>();
+  // The device that just paired with the code shown: named, so that one that is not the owner's shows.
+  const [paired, setPaired] = useState<string>();
+  const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(() => api.get().then(setS, () => setNote(m.error.failed)), [m]);
   useEffect(() => void load(), [load]);
@@ -107,6 +123,27 @@ export function SignInRow() {
     const timer = setTimeout(() => void load(), s.stepUp.leftMs + 500);
     return () => clearTimeout(timer);
   }, [s, load]);
+
+  // While a code is shown: the countdown, and the devices read again until the app shows among them.
+  useEffect(() => {
+    if (!pairing) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    const poll = setInterval(() => void load(), 3000);
+    return () => (clearInterval(tick), clearInterval(poll));
+  }, [pairing, load]);
+  useEffect(() => {
+    const fresh = pairing && s?.devices.find((d) => d.method === 'pairing' && !pairing.known.includes(d.id));
+    if (fresh) {
+      setPairing(undefined);
+      setPaired(fresh.device ?? m.unknownDevice);
+    }
+  }, [s, pairing, m]);
+  // A code left on screen when the page goes: void on the server too.
+  const showing = !!pairing;
+  useEffect(() => {
+    if (!showing) return;
+    return () => void api.cancelPair().catch(() => {});
+  }, [showing]);
 
   if (!s) return null;
   const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -319,6 +356,43 @@ export function SignInRow() {
     </Group>
   );
 
+  const startPairing = () => {
+    setPaired(undefined);
+    void run(async () => {
+      const p = await api.pair();
+      setNow(Date.now());
+      setPairing({ ...p, known: s.devices.filter((d) => d.method === 'pairing').map((d) => d.id) });
+      return s;
+    });
+  };
+  const left = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0;
+  const mobile = (
+    <Group title={m.mobile} testid="signin-mobile">
+      {pairing && left > 0 ? (
+        <div className="signin-pair" data-testid="signin-pair">
+          <img className="signin-qr" src={`data:image/png;base64,${pairing.qr}`} alt="" width={180} height={180} data-testid="signin-pair-qr" />
+          <p className="settings-hint">{m.pairScan(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`)}</p>
+          <div className="settings-actions">
+            <button type="button" className="text-btn" data-testid="signin-pair-cancel" onClick={() => setPairing(undefined)}>
+              {t.common.cancel}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {pairing && <p className="settings-hint" data-testid="signin-pair-expired">{m.pairExpired}</p>}
+          {paired && <p className="settings-hint" data-testid="signin-paired">{m.pairDone(paired)}</p>}
+          <div className="settings-actions">
+            <button type="button" className="text-btn" data-testid="signin-pair-start" onClick={startPairing}>
+              {pairing ? m.pairNew : m.pair}
+            </button>
+          </div>
+        </>
+      )}
+      <p className="settings-hint">{m.mobileHint}</p>
+    </Group>
+  );
+
   // Opened: the confirmation first when one is needed (its own strip), then the blocks in an inset panel.
   const detail =
     open &&
@@ -334,6 +408,7 @@ export function SignInRow() {
           {passkeys}
           {provider}
           {devices}
+          {s.mobileApp && mobile}
         </fieldset>
         <Note text={note} />
       </div>

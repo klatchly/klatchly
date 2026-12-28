@@ -101,13 +101,19 @@ export function stepUpMethods(state: State): StepUpMethod[] {
 export function oidcStepUp(state: State, oidc: OidcConfig | null | undefined, session: string): boolean {
   if (!oidcReady(state, oidc)) return false;
   const s = state.sessions.find((x) => x.hash === session);
-  return !!s && (s.method === 'oidc' || !state.credentials.length);
+  return !!s && s.method !== 'pairing' && (s.method === 'oidc' || !state.credentials.length);
 }
 
-/** Milliseconds left for sensitive changes from this session: since its sign-in or its last step-up. */
+/**
+ * Milliseconds left for sensitive changes from this session: since its sign-in or its last step-up. A paired mobile
+ * app (pairing.ts) never from its sign-in nor from a step-up of the browser routes (its `authAt` is ignored): only from
+ * its last passkey confirmation in a browser sheet, redeemed by the app itself (appstepup.ts, `appStepUpAt`).
+ */
 export function stepUpLeft(state: State, session: string, now = Date.now()): number {
   const s = state.sessions.find((x) => x.hash === session);
-  return s?.authAt ? Math.max(0, s.authAt + STEP_UP_MS - now) : 0;
+  if (!s) return 0;
+  const at = s.method === 'pairing' ? s.appStepUpAt : s.authAt;
+  return at ? Math.min(STEP_UP_MS, Math.max(0, at + STEP_UP_MS - now)) : 0;
 }
 
 export type GuardError = 'last_passkey' | 'last_method' | 'not_found';

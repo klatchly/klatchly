@@ -16,6 +16,8 @@ const port = await new Promise<number>((ok) => {
 });
 process.env.KLATCHLY_ORIGIN = 'http://localhost:3095';
 process.env.KLATCHLY_RP_ID = 'localhost';
+// Pairing a mobile app on (its tests); test/mobileapp-off.test.ts checks the default, off.
+process.env.KLATCHLY_MOBILE_APP = '1';
 process.env.KLATCHLY_UPSTREAM = `http://127.0.0.1:${process.env.MOCK_PORT ?? port}`;
 process.env.KLATCHLY_TOKEN_FILE = join(dir, 'token');
 process.env.KLATCHLY_DATA_DIR = dir;

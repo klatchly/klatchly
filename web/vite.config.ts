@@ -200,7 +200,8 @@ export default defineConfig({
           },
         ],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/healthz/],
+        // A paired app's step-up page (server/appstepup.ts): always from the network, never the cached shell.
+        navigateFallbackDenylist: [/^\/api\//, /^\/healthz/, /^\/step-up\/app\/?$/],
         runtimeCaching: [
           {
             urlPattern: ({ url, sameOrigin }) => sameOrigin && (/^\/assets\/(pdfjs-|pdf\.worker)/.test(url.pathname) || url.pathname.startsWith('/pdfjs/')),

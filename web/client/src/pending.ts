@@ -1,17 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import type { Message } from './types';
-import { toPlainText } from '../../server/richtext';
+import { looseText as loose, matchStored } from './outbox';
 
-/** Text compared loosely: the echo is rich text (HTML) rendered from our Markdown. */
-// Markdown structure dropped on both sides too: quote marks, list markers, a link's URL (the echo shows its text).
-export const looseText = (s: string | undefined) =>
-  toPlainText(s ?? '')
-    .replace(/^[ \t]*>[ \t]?/gm, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^[ \t]*(?:\d+[.)]|[-*+•])[ \t]+/gm, '')
-    .replace(/[*_~`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+/**
+ * Text compared loosely (outbox.ts looseText: plain text, Markdown marks dropped, composed). Declared here, where the
+ * client SDK has always taken it from (sdk.ts).
+ */
+export const looseText = (s: string | undefined) => loose(s);
 
 export interface OutgoingAttachment {
   name: string;
@@ -33,15 +28,25 @@ export interface Outgoing {
   status: 'pending' | 'failed' | 'unknown';
   pendingID?: string;
   createdAt: string;
+  /** Our messages already stored when it was made (outbox.ts ownSince): never its copy. */
+  before?: string[];
 }
 
 let items: Outgoing[] = [];
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 let seq = 0;
+/** Stored message IDs already taken by a message being sent: a later send of the same text never takes them. */
+const claimed = new Set<string>();
+const CLAIMED_KEPT = 200;
+const claim = (id: string) => {
+  claimed.delete(id);
+  claimed.add(id);
+  if (claimed.size > CLAIMED_KEPT) claimed.delete(claimed.values().next().value!);
+};
 
 export const outgoing = {
-  add(chatID: string, text: string, extra?: { attachment?: OutgoingAttachment; replyTo?: string }): Outgoing {
+  add(chatID: string, text: string, extra?: { attachment?: OutgoingAttachment; replyTo?: string; before?: string[] }): Outgoing {
     const o: Outgoing = {
       localId: `local-${Date.now()}-${seq++}`,
       chatID,
@@ -72,15 +77,25 @@ export const outgoing = {
     items = items.filter((x) => x.localId !== localId);
     emit();
   },
-  /** An own message arrived from the server: drop the matching optimistic entry. */
-  reconcile(chatID: string, m: Message): void {
+  /**
+   * Stored messages of a chat arrived (a live event, a page loaded or reloaded, one looked up): drop each message
+   * being sent whose stored copy is among them (outbox.ts matchStored). The local IDs dropped.
+   */
+  reconcile(chatID: string, messages: readonly Message[]): string[] {
     const mine = items.filter((o) => o.chatID === chatID);
-    const withAtt = !!m.attachments?.length;
-    const text = looseText(m.text);
-    const match =
-      mine.find((o) => o.pendingID === m.id) ??
-      mine.find((o) => o.status !== 'failed' && !!o.attachment === withAtt && (withAtt ? true : looseText(o.text) === text));
-    if (match) outgoing.remove(match.localId);
+    if (!mine.length) return [];
+    const found = matchStored(mine, messages, claimed);
+    if (!found.size) return [];
+    for (const [localId, id] of found) {
+      claim(id);
+      outgoing.remove(localId);
+    }
+    return [...found.keys()];
+  },
+  /** A message being sent was found stored (looked up by its pending ID): dropped, its copy taken. */
+  settle(localId: string, storedID: string): void {
+    claim(storedID);
+    outgoing.remove(localId);
   },
 };
 

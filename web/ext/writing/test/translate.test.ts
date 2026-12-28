@@ -87,6 +87,11 @@ test('kept translations: per chat, replaced, forgotten', () => {
   assert.equal(forgetTranslation('!a:x', 'm2'), false);
   assert.deepEqual(Object.keys(translationsFor('!a:x')), ['m1']);
   assert.deepEqual(translationsFor('!b:x'), { m1: { target: 'fr', text: 'Autre' } });
+  // A picture's keeps its index (shown under the picture, not on the bubble's back); a text's again drops it.
+  rememberTranslation('!c:x', 'p1', 'fr', 'Texte de l’image', 2);
+  assert.deepEqual(translationsFor('!c:x'), { p1: { target: 'fr', text: 'Texte de l’image', image: 2 } });
+  rememberTranslation('!c:x', 'p1', 'fr', 'Légende');
+  assert.deepEqual(translationsFor('!c:x'), { p1: { target: 'fr', text: 'Légende' } });
 });
 
 test('pictures: read by the server, sent as an image part with its caption, on the image use; no text, too large, bad input', async () => {

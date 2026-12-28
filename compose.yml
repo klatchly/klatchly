@@ -59,7 +59,7 @@ services:
         KLATCHLY_PACKAGES: ${KLATCHLY_PACKAGES:-}
       # Packages from another folder (<id>/ folders, and an optional packages.json), in compose.override.yml:
       #   services: {klatchly: {build: {additional_contexts: {extra: ../my-packages}}}}
-    image: klatchly:0.40.4
+    image: klatchly:0.50.0
     pull_policy: never
     restart: unless-stopped
     user: "${KLATCHLY_UID:-10001}:${KLATCHLY_GID:-10001}"
@@ -91,6 +91,8 @@ services:
       KLATCHLY_OIDC_LABEL: ${KLATCHLY_OIDC_LABEL:-}
       KLATCHLY_OIDC_SCOPES: ${KLATCHLY_OIDC_SCOPES:-}
       KLATCHLY_OIDC_ALLOWED_SUB: ${KLATCHLY_OIDC_ALLOWED_SUB:-}
+      # Pairing a native mobile app (Settings → Sign-in, a QR code): off unless set to 1 (the app is not published).
+      KLATCHLY_MOBILE_APP: ${KLATCHLY_MOBILE_APP:-}
       # Packages llm + writing: the "server's" provider (others are added in Settings). Empty URL: none. With the
       # URL, the model and the llm_key secret are required (secret: see docs/self-hosting.md), or both packages
       # turn off (reason in the logs).

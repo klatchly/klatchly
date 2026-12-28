@@ -176,12 +176,14 @@ The client slots, in short (details in [extension-api.md](extension-api.md)):
   count on its button), `listPlaces`, `button: false` (no button, since 1.14);
 - an **augmentation**: `composer` (`Menu`, the ✨ section; `Tools`, mounted beside ✨; `useAvailable(chatID)`;
   `hint`; `inEdit`), `Header`, `Conversation` (mounted per chat above the composer), `message` (`Actions` in the
-  hover row, `Below` under the text, `Menu` entries of the message menu), `audioMenu` (since 1.23: its `Menu` also in
+  hover row, `Below` under the text, `Menu` entries of the message menu, `flip` since 2.19: the back of the bubble a
+  double-click / double-tap turns it over to), `audioMenu` (since 1.23: its `Menu` also in
   the menu of a voice note or another audio attachment, `MessageMenuSlotProps.audio` its index);
 - a **connector's UI side** (`ConnectorUI`): its networks' names and mark, which chats are its own, and traits of
   its chats and media; since 2.1, entries of its own in the core's UI: `newChat` (in New chat, for some of its
   accounts), `links` (links in messages it opens in the app, with a dialog) and `chatActions` (entries in the menu of
-  its chats, each with a dialog);
+  its chats, each with a dialog); since 2.15, `messageEdit` (its own way to save an edit, where its network has no
+  edit in place: Zalo recalls the message and sends the new text);
 - **frames**: `ClientPackage.events`, by frame type, what to refresh when the server half calls
   `ctx.toBrowsers({ type: '<module id>' | '<module id>.<x>', … })`. A frame is a content-free ping ("this changed,
   refetch"); any other type is dropped and logged.

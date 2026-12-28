@@ -47,6 +47,15 @@ const messages = {
     noImage: 'This picture cannot be read for a translation (JPEG, PNG, WebP or GIF only).',
     reading: 'Reading the picture…',
     hide: 'Hide translation',
+    // The back of a bubble turned over to its translation (double-click / double-tap).
+    from: (lang: string) => `Translated from ${lang}`,
+    into: (lang: string) => `Translated into ${lang}`,
+    hintClick: 'double-click for the original',
+    hintTap: 'tap twice for the original',
+    showOriginal: 'Show the original',
+    showTranslation: 'Show the translation',
+    spoken: (text: string) => `Translation: ${text}`,
+    spokenOriginal: 'Original',
   },
   menu: {
     translateTo: (lang: string) => `Translate to ${lang}`,

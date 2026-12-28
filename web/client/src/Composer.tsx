@@ -854,7 +854,8 @@ export function Composer({
   const startX = useRef(0);
   const lastPointer = useRef('');
   const lastPaint = useRef(0);
-  const voiceType = useMemo(() => (onVoice && canRecord() ? recordType() : undefined), [onVoice]);
+  // The chat's own format where it takes only one we would not pick first (AAC voice notes: Zalo).
+  const voiceType = useMemo(() => (onVoice && canRecord() ? recordType(voiceChat) : undefined), [onVoice, voiceChat]);
   const maxSeconds = 15 * 60;
 
   const finish = async (send: boolean) => {

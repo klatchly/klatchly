@@ -74,6 +74,7 @@ Sign-in through an OIDC provider (optional; empty issuer: passkeys only, nothing
 | `KLATCHLY_OIDC_LABEL` | the issuer's host | The button's label. |
 | `KLATCHLY_OIDC_SCOPES` | `openid` | `openid` is always added. |
 | `KLATCHLY_OIDC_ALLOWED_SUB` | empty | A subject (`sub`) pinned here. Otherwise pin your account with an enrollment code: `cli.js enroll`, open `/enroll`, "Link a <label> account". Only the pinned issuer + subject signs in, never by e-mail. |
+| `KLATCHLY_MOBILE_APP` | empty (off) | `1`: Settings → Sign-in can pair a native Klatchly mobile app with a QR code. The app is not published yet: leave it off. |
 
 A half-done setup (a client id without an issuer, an unreadable secret file) stops the start. Keep a passkey as a
 fallback for when the provider is down.
@@ -82,7 +83,7 @@ Packages:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `KLATCHLY_PACKAGES` | empty (the tree's list) | Packages built in, comma-separated ids. Rebuild after a change. |
+| `KLATCHLY_PACKAGES` | empty (the tree's list) | Packages built in, comma-separated ids. Rebuild after a change. The tree also holds packages not built in by default: `mcp` (AI agents over MCP, [mcp.md](mcp.md)) and `example`. |
 | `KLATCHLY_LLM_URL`, `KLATCHLY_LLM_MODEL` | empty | `llm` + `writing`: the server's own OpenAI-compatible provider (others can be added in Settings). Empty URL: none. |
 | `KLATCHLY_LLM_FALLBACK` | empty | Default fallback model. |
 | `KLATCHLY_LLM_LABEL` | empty | Who answers, shown in the writing menu's privacy line: a name, or `{"en": …, "fr": …}` (`en` required). |

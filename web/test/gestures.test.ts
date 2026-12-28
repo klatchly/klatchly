@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backMode, edgeAxis, isEdgeStart, settingsLeave, settingsOrigin, settingsPageState, swipeBackDecision, swipeDismiss, opensOnPress } from '../client/src/gestures.js';
+import { backMode, doubleTapAction, edgeAxis, isEdgeStart, settingsLeave, settingsOrigin, settingsPageState, swipeBackDecision, swipeDismiss, opensOnPress } from '../client/src/gestures.js';
 
 test('isEdgeStart: only touches within 20 px of the left edge start a swipe back', () => {
   assert.equal(isEdgeStart(0), true);
@@ -90,4 +90,11 @@ test('opensOnPress: the main mouse button opens a chat row as it goes down; fing
   assert.equal(opensOnPress({ ...press, button: 1 }, false), false);
   assert.equal(opensOnPress({ ...press, button: 2 }, false), false);
   for (const k of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey'] as const) assert.equal(opensOnPress({ ...press, [k]: true }, false), false, k);
+});
+
+test('doubleTapAction: the back of the bubble when the build has one, else the quick reaction', () => {
+  assert.equal(doubleTapAction({ flip: true, flippable: true, react: true }), 'flip', 'a message with a back turns over');
+  assert.equal(doubleTapAction({ flip: true, flippable: false, react: true }), null, 'no back (a photo alone): nothing, no reaction either');
+  assert.equal(doubleTapAction({ flip: false, flippable: false, react: true }), 'react', 'a build without a back: the quick reaction');
+  assert.equal(doubleTapAction({ flip: false, flippable: false, react: false }), null, 'nor reactions: nothing');
 });

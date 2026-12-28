@@ -33,6 +33,12 @@ export interface ConnectorTraits {
   mediaQuery?: (url: string) => string | undefined;
   /** One of its chats whose capabilities list no formatting still displays Markdown. Absent: it displays none. (1.25.0) */
   displaysMarkdown?: (chat: { accountID?: string; network?: string }) => boolean;
+  /**
+   * false: a recording from the microphone goes to its chats only as a voice note their capabilities take
+   * (org.matrix.msc3245.voice), never as an audio file, whatever files they take; none (or none the browser can
+   * record): no voice button. Absent: as the capabilities say. (2.16.0; voice notes it takes: 2.17.0)
+   */
+  voiceNotes?: false;
 }
 
 // The modules as the build has them (extension.ts ConnectorUI): their mark comes along, opaque here.

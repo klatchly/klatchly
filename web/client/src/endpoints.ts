@@ -1,4 +1,4 @@
-import type { Account, Chat, Contact, Message, NewChatCaps, Page, Preview, UploadResult } from './types';
+import type { Account, Chat, Contact, Message, NewChatCaps, Page, Preview, ThreadPage, UploadResult } from './types';
 import type { ExtensionsReply } from '../../server/extension';
 import type { QuietRule, QuietRules } from '../../server/quiethours';
 import type { Prefs } from '../../server/prefkeys';
@@ -62,6 +62,8 @@ const enc = encodeURIComponent;
 export interface SendBody {
   text?: string;
   replyToMessageID?: string;
+  /** A reply in this thread (its root's id): chats with threads only. */
+  threadRootID?: string;
   attachment?: { uploadID: string; fileName?: string; mimeType?: string; type?: 'file' | 'voice-note' | 'audio'; duration?: number };
 }
 
@@ -145,6 +147,7 @@ export const api = {
   send: (id: string, body: SendBody) =>
     request<{ chatID: string; pendingMessageID: string }>('POST', `/chats/${enc(id)}/messages`, body),
   message: (id: string, mid: string) => request<Message>('GET', `/chats/${enc(id)}/messages/${enc(mid)}`),
+  thread: (id: string, rootID: string) => request<ThreadPage>('GET', `/chats/${enc(id)}/threads/${enc(rootID)}/messages`),
   react: (id: string, mid: string, reactionKey: string) =>
     request<{ ok: true }>('POST', `/chats/${enc(id)}/messages/${enc(mid)}/reactions`, { reactionKey }),
   unreact: (id: string, mid: string, reactionKey: string) =>

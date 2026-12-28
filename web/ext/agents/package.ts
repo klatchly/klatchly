@@ -28,10 +28,31 @@ export const agentsPackage = {
   // /agents/agents, no longer served).
   // 3.2: a scheduled task can be paused and resumed from Automations (capability jobsControl, extension API 1.20:
   // POST /api/agents/jobs/:id/pause|resume, confirmed in the page, rate-limited); never run, edited or removed.
-  version: '3.2.0',
-  // 1.20: jobsControl (pauseJob / resumeJob). 1.19: the runtime capabilities otherSources, jobs, readSync. 1.18: SpaceInfo.formerPaths. 1.17: the agent runtime contract and ServerSpace.shown. 1.16: its capability
+  // 3.3: what an agent posts: the main agent may have an inbox (its pinned conversation, e.g. "Assistant": its
+  // messages go there, not to the current conversation); a priority (urgent: a notification with sound, normal: a
+  // silent one, quiet: none, unread only); buttons (actions: a tap sends the reply as the user's message, once, the
+  // choice shown: POST /api/agents/inbound/:id/action); files (attachments: pictures and PDFs checked by their first
+  // bytes, kept privately 30 days at most, GET /api/agents/files/:id); a lone "[SILENT]" dropped.
+  // 3.4: an agent's reply ending with [[bouton: …]] lines shown as buttons (removed in 3.5).
+  // 3.5: questions (capability clarify, extension API 2.13: Hermes' clarify tool): a card in the conversation (the
+  // question, a button per choice, checkboxes for a multi-select, Other…, Skip), answered through POST
+  // /api/agents/runs/:key/clarify (checked against the question), pushed like an approval; the 3.4 reply buttons are
+  // gone (the stored replies keep their lines as text). Nothing is asked until the runtime asks questions (its own
+  // configuration).
+  // 3.6: several conversations selected in the list (Select, a checkbox per row, Select all) and archived (capability
+  // archive, extension API 2.14) or deleted at once (POST /api/agents/sessions/bulk: at most 100, a few at a time,
+  // each answered done, skipped or failed); those started elsewhere are never selectable. An inbox conversation is
+  // pinned apart from its title (a title already taken no longer costs the pin), pinned again when a message finds
+  // it unpinned, remade when found archived (here or in the runtime's own interface: RuntimeConversation.archived),
+  // and its menu offers no Unpin.
+  // 3.7: a failed answer says why under the conversation (a sentence per error, the raw error in small, Try again or
+  // New conversation: client/runerror.ts); a conversation its runtime refuses after a lost turn (capability recover,
+  // extension API 2.18: Hermes restarted mid-turn, `unknown_execution`) can be taken up again (POST
+  // /api/agents/sessions/:id/recover, "Continue here", which then sends the message again).
+  version: '3.7.0',
+  // 2.18: RuntimeConversations.recover (capability recover). 2.14: RuntimeConversations.archive (capability archive). 2.13: questions a run asks (RunClarify, RuntimeRun.clarify, CLARIFY_LIMITS). 2.12: InboundMessage's priority / actions / attachments, INBOUND_LIMITS, Payload.silent. 1.20: jobsControl (pauseJob / resumeJob). 1.19: the runtime capabilities otherSources, jobs, readSync. 1.18: SpaceInfo.formerPaths. 1.17: the agent runtime contract and ServerSpace.shown. 1.16: its capability
   // declarations (below).
-  klatchly: '^2.0',
+  klatchly: '^2.18',
   // Its runtimes: hermes (2.0: the AgentRuntime), and llm (1.2) under its own runtime. Never a reason to be off.
   enhances: { hermes: '^2.0', llm: '^1.2' },
   // The manifest (a JSON file, mounted read-only): which agents, and what is shown and said about them. Without it,

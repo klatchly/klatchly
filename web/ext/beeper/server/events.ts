@@ -6,6 +6,7 @@ import { localChats, localFrame } from './localread.js';
 import { accountsPending } from './accounts.js';
 import { desktop } from './desktop.js';
 import { dropScan, patchScan } from './inbox.js';
+import { chatFrame, frameNeedsRoots, threadFrame, withThreadFlag, withThreadRootsEntries } from './threads.js';
 
 // The Desktop API's WebSocket, twice over (moved from the core's pushwatch.ts and ws.ts):
 // - one persistent socket subscribed to every chat, independent of the browsers: its chat and message upserts go
@@ -29,6 +30,19 @@ const MISSED_PONGS = 2;
 // The reconnect backoff starts over only once a connection has lasted this long, not on each 'ready': beeper-server
 // accepting the socket then missing its pongs (overloaded) would otherwise be reconnected to every second.
 export const STABLE_MS = 2 * 60_000;
+
+/** How long a live upsert may wait for its thread root before it goes on without (threads.ts). */
+export const THREAD_WAIT_MS = 3000;
+
+/** `p`, or `fallback` when it takes longer than THREAD_WAIT_MS or fails. */
+function withinTime<T>(p: Promise<T>, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), THREAD_WAIT_MS);
+    timer.unref?.();
+  });
+  return Promise.race([p.catch(() => fallback), late]).finally(() => clearTimeout(timer));
+}
 
 /** The attempt count to go on from once a socket closed that was up `upFor` ms (undefined: never ready). */
 export const attemptAfter = (attempt: number, upFor: number | undefined): number => (upFor !== undefined && upFor >= STABLE_MS ? 0 : attempt);
@@ -67,6 +81,9 @@ export class BeeperEvents {
   private gen = 0;
   /** No socket: signed out, it waits for restart(). */
   waiting = false;
+  /** Message upserts, each after the one before (their thread roots may need a read). */
+  private order: Promise<void> = Promise.resolve();
+  private waitingRoots = 0;
 
   constructor(
     private readonly feed: SourceFeed,
@@ -120,7 +137,7 @@ export class BeeperEvents {
       if (ev.type === 'chat.upserted') {
         // The shared chat scan takes them as upstream gives them (discreet reads are applied on the way out).
         patchScan(ev.entries as Chat[]);
-        this.feed.event({ type: 'chat.upserted', entries: localChats(ev.entries as Chat[]) });
+        this.feed.event({ type: 'chat.upserted', entries: localChats((ev.entries as Chat[]).map(withThreadFlag)) });
       }
       else if (ev.type === 'message.upserted') {
         // Delivered ticks inferred from the upsert sequence of our own messages (delivery.ts).
@@ -129,7 +146,18 @@ export class BeeperEvents {
         } catch {
           log('pushwatch', 'delivery tracker error');
         }
-        this.feed.event({ type: 'message.upserted', entries: ev.entries as Message[] });
+        // Thread replies with their root (threads.ts), in the order they came; at once when none may be one.
+        const entries = ev.entries as Message[];
+        if (!this.waitingRoots && !entries.some((m) => typeof m?.linkedMessageID === 'string')) {
+          this.feed.event({ type: 'message.upserted', entries });
+          return;
+        }
+        this.waitingRoots++;
+        this.order = this.order
+          .then(() => withinTime(withThreadRootsEntries(entries), entries))
+          .then((list) => this.feed.event({ type: 'message.upserted', entries: list }))
+          .catch(() => log('pushwatch', 'thread roots error'))
+          .finally(() => this.waitingRoots--);
       }
     });
     ws.on('close', () => {
@@ -203,10 +231,24 @@ export function openLive(sink: LiveSink): LiveSession {
   upstream.on('open', () => {
     for (const m of queue.splice(0)) upstream.send(m);
   });
+  // Frames in the order they came: a message upsert may wait for its thread root (threads.ts), at most THREAD_WAIT_MS;
+  // the others go at once unless one waits before them.
+  let order: Promise<void> = Promise.resolve();
+  let waiting = 0;
+  // Our messages keep the delivered ticks inferred so far; chats, their unread counts and thread flag as Klatchly shows them.
+  const out = (t: string) => {
+    if (!closed) sink.frame(localFrame(chatFrame(enrichFrame(t))));
+  };
   upstream.on('message', (data, isBinary) => {
     if (isBinary) return;
-    // Our messages keep the delivered ticks inferred so far; chats, their unread counts as Klatchly shows them.
-    sink.frame(localFrame(enrichFrame(data.toString())));
+    const text = data.toString();
+    if (!waiting && !frameNeedsRoots(text)) return out(text);
+    waiting++;
+    order = order
+      .then(() => withinTime(threadFrame(text), text))
+      .then(out)
+      .catch(() => log('ws', 'thread frame error'))
+      .finally(() => waiting--);
   });
   upstream.on('close', () => {
     liveClosers.delete(closer);

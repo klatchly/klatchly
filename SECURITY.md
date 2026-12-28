@@ -9,7 +9,7 @@ are taken seriously.
 **Please do not open a public issue for a security problem.**
 
 - Use GitHub's private vulnerability reporting: the **Security** tab of this repository, then **Report a
-  vulnerability**. _(To be enabled on the public repository before the first release.)_
+  vulnerability**.
 - Or e-mail **clad-such-reveal@duck.com**.
 
 Please include the version (`web/package.json`), the package list you build (`web/ext/packages.json` or
@@ -20,8 +20,7 @@ Please never include a real Beeper token, chat content or other personal data in
 
 ## Supported versions
 
-_To be defined with the first public release._ Until then, only the latest version on the default branch receives
-fixes.
+Only the latest version on the default branch receives fixes: there are no maintained release branches.
 
 | Version | Supported |
 |---|---|

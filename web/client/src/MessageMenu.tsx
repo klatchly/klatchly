@@ -109,7 +109,8 @@ export function MessageMenu({ state, onClose, extra }: { state: MenuState; onClo
   if (mode === 'full') {
     const ids = menuActions({
       deleted: !!m.isDeleted,
-      canReply: canReply(conv.chat),
+      // In the thread panel, its composer is the reply.
+      canReply: canReply(conv.chat) && !conv.inThread,
       hasText: !!m.text?.trim(),
       link: !!state.link,
       anchored: !!at,
@@ -135,7 +136,7 @@ export function MessageMenu({ state, onClose, extra }: { state: MenuState; onClo
       ],
       save: [shareMode() ? t.media.saveShare : t.media.download, () => target && saveFile(target, 'conv')],
       'copy-image': [t.media.copyImage, () => target && copyImage(target, 'conv')],
-      reply: [t.menu.reply, () => conv.reply(m)],
+      reply: [conv.chat?.threads ? t.menu.replyInThread : t.menu.reply, () => conv.reply(m)],
       // A message with several attachments forwards the one pressed (and its caption); otherwise the whole message.
       forward: [t.menu.forward, () => startForward(forwardJobOf([{ m, att: state.att !== undefined && (m.attachments?.length ?? 0) > 1 ? state.att : undefined }]))],
       'copy-link': [t.menu.copyLink, () => void navigator.clipboard?.writeText(state.link!).catch(() => {})],

@@ -1,6 +1,30 @@
+<div align="center">
+
 # Klatchly
 
-**Unofficial self-hosted web client for Beeper and more**
+</div>
+
+> [!NOTE]
+> **Unofficial project.** Klatchly is an independent, community-made web client for
+> [Beeper](https://www.beeper.com). It is not affiliated with, endorsed by, or supported by
+> Beeper or Automattic Inc.
+
+<div align="center">
+
+**Your Beeper inbox, self-hosted, in a browser tab.**<br>
+<sub>Unofficial self-hosted web client for Beeper and more</sub>
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Version](https://img.shields.io/github/package-json/v/klatchly/klatchly?filename=web%2Fpackage.json&label=version)](web/package.json)
+![Node 24](https://img.shields.io/badge/node-24-5fa04e?logo=node.js&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/docker-compose-2496ed?logo=docker&logoColor=white)
+![PWA](https://img.shields.io/badge/PWA-installable-5a0fc8)
+![Languages: EN, FR](https://img.shields.io/badge/i18n-EN%20%C2%B7%20FR-lightgrey)
+
+[Features](#features) · [Quick start](#quick-start) · [Extensions](#packages-and-extensions) ·
+[Self-hosting guide](docs/self-hosting.md) · [Security](#security)
+
+</div>
 
 <p align="center">
   <picture>
@@ -9,42 +33,34 @@
   </picture>
 </p>
 
-> **Unofficial project.** Klatchly is an independent, community-made web client for
-> [Beeper](https://www.beeper.com). It is not affiliated with, endorsed by, or supported by
-> Beeper or Automattic Inc.
+## Why Klatchly
 
-Klatchly puts your Beeper inbox in a browser tab. It runs on your own server, next to the official headless
-**beeper-server** (Beeper's Linux server build, which exposes the
-[Beeper Desktop API](https://developers.beeper.com/desktop-api/)), and serves a fast, installable web app that only
-you can sign in to. The browser talks to your Klatchly server, which talks to your beeper-server over a private
-Compose network: your chats pass through no third-party service, unless you turn on an extension that sends text to
-a model provider you configured (Settings say which, and what is sent).
-
-Klatchly is more than a window on your inbox. Optional extensions add tools around your chats: writing help and
-translation on the model provider of your choice, voice notes turned into text, AI agents you can bring into a
-conversation, and a dashboard of your connected accounts. Each one is a package you choose to build in, and you can
-write your own (see [Packages and extensions](#packages-and-extensions)).
+- 🔒 **Yours, on your server.** Klatchly runs next to the official headless **beeper-server** (Beeper's Linux server
+  build, which exposes the [Beeper Desktop API](https://developers.beeper.com/desktop-api/)). The browser talks to
+  your Klatchly server, which talks to beeper-server over a private Compose network: your chats pass through no
+  third-party service, unless you turn on an extension that sends text to a model provider you configured (Settings
+  say which, and what is sent).
+- ⚡ **Fast and installable.** A Progressive Web App that opens instantly from a local copy of recent chats, gets
+  live updates over a WebSocket, and behaves like a native app on iPhone, Android and desktop.
+- 🧩 **Extensible.** Writing help and translation on the model provider of your choice, voice notes to text, AI
+  agents you can bring into a conversation, MCP access for outside agents such as Claude or ChatGPT, a dashboard of
+  your connected accounts: each one is a package you choose to build in, and you can
+  [write your own](#packages-and-extensions).
 
 It is a single-user app: one Beeper account, one owner, any number of the owner's devices.
 
 ## Features
 
-- **All your networks in one list**: every chat Beeper bridges (WhatsApp, Signal, Telegram, Instagram, Messenger,
-  LinkedIn…), with a filter by network, search, unread filter, archive, pin, mute and a low-priority inbox.
-- **Live**: new messages, reactions, edits and read receipts arrive over a WebSocket; Web Push notifications when no
-  tab is open, quiet hours, and a local copy of recent chats so the app opens instantly.
-- **Messaging**: text with mentions and drafts, replies, reactions, edit and delete your own messages, photos,
-  videos, files and voice messages, albums, forward to several chats, discreet reading (read without sending a
-  receipt where the network allows it).
-- **Formatting**: bold, italic, strikethrough, code, quotes, links and lists from shortcuts (Ctrl/⌘+B, I…) or a
-  formatting bar, limited to what the chat's network displays; rich text pasted from documents or web pages keeps its
-  formatting, and a live preview in the field on desktop.
-- **Media**: full-screen viewer, a per-chat gallery of media, files and links, server-side thumbnails.
-- **Installable**: a Progressive Web App that behaves like a native app on iPhone and Android home screens, and on
-  desktop.
-- **Languages**: English and French interface; translations are typed catalogs (one file per language).
-- **Extensions**: features come as packages built into the image (see below): a connected-accounts dashboard,
-  writing help and translation on any OpenAI-compatible model provider you configure, and your own packages.
+| Feature | What you get |
+|---|---|
+| 💬 **All your networks, one list** | Every chat Beeper bridges (WhatsApp, Signal, Telegram, Instagram, Messenger, LinkedIn, Slack…), with a filter by network, search, unread filter, archive, pin, mute and a low-priority inbox. |
+| 📡 **Live** | New messages, reactions, edits and read receipts over a WebSocket; Web Push notifications when no tab is open, and quiet hours. |
+| ✉️ **Messaging** | Mentions and drafts, replies, reactions, edit and delete your own messages, photos, videos, files, voice messages and albums, forward to several chats, discreet reading (no read receipt where the network allows it). |
+| 🧵 **Threads** | Threads shown as summaries in the conversation, opened in a side panel, on networks that have them, such as Slack. |
+| ✍️ **Formatting** | Bold, italic, strikethrough, code, quotes, links and lists from shortcuts (Ctrl/⌘+B, I…) or a formatting bar, limited to what the chat's network displays; rich text pasted from documents keeps its formatting, with a live preview on desktop. |
+| 🖼️ **Media** | Full-screen viewer, a per-chat gallery of media, files and links, server-side thumbnails. |
+| 🌐 **Translation** | With the `writing` package, on your model provider: translate a draft before sending it, or a received message in place; double-tap a bubble to turn it over to its translation. |
+| 🌍 **Languages** | English and French interface; translations are typed catalogs (one file per language). |
 
 <table>
   <tr>
@@ -74,21 +90,23 @@ It is a single-user app: one Beeper account, one owner, any number of the owner'
 </table>
 
 All screenshots, with captions: [docs/screenshots](docs/screenshots/README.md).
+
 </details>
-
-## Requirements
-
-- A Linux host with Docker Engine and the Compose plugin (x86-64: beeper-server is published for `linux-x64`).
-- A Beeper account, and another device signed in to it (Beeper Desktop or mobile) to verify the server's device.
-- A domain name and a reverse proxy that terminates TLS (an example for Caddy is in `deploy/Caddyfile.example`), or a
-  tunnel such as Cloudflare Tunnel. HTTPS is required: passkeys and Web Push only work on a secure origin.
-- About 2 GB of RAM for the two containers.
-- `python3` on the host, for the sign-in script.
 
 ## Quick start
 
+**You need**
+
+- A Linux host with Docker Engine and the Compose plugin (x86-64: beeper-server is published for `linux-x64`), about
+  2 GB of RAM for the two containers, and `python3` for the sign-in script.
+- A Beeper account, and another device signed in to it (Beeper Desktop or mobile) to verify the server's device.
+- A domain name and a reverse proxy that terminates TLS (an example for Caddy is in `deploy/Caddyfile.example`), or a
+  tunnel such as Cloudflare Tunnel. HTTPS is required: passkeys and Web Push only work on a secure origin.
+
+**1. Configure and build**
+
 ```sh
-git clone <this repository> klatchly && cd klatchly
+git clone https://github.com/klatchly/klatchly.git && cd klatchly
 cp .env.example .env              # set KLATCHLY_ORIGIN, KLATCHLY_RP_ID, BEEPER_TOKEN_PATH, KLATCHLY_UID/KLATCHLY_GID
 docker compose config             # check the resolved configuration; changes nothing
 docker compose build              # builds both images locally (beeper-server is downloaded from Beeper here)
@@ -98,22 +116,48 @@ docker compose build              # builds both images locally (beeper-server is
 Beeper's update feed publishes. To build one exact version instead, set `BEEPER_VERSION` and `BEEPER_SHA256` in `.env`
 (the image records both: `docker run --rm --entrypoint cat beeper-server:latest /opt/beeper/BUILD`).
 
-1. **Sign beeper-server in to your Beeper account**: `docker compose up -d beeper-server`, then
-   `scripts/beeper-signin.sh`. It asks for your account's e-mail address and the code Beeper sends you, and writes the
-   access token to the file named by `BEEPER_TOKEN_PATH` (mode 0400, owned by `KLATCHLY_UID`) without printing it. A
-   beeper-server that is signed out (not signed in yet, or one that lost its session) lets anyone who can reach it
-   sign it in to *their* account: never publish its port. Then verify the server's device from your other Beeper
-   device. Step by step: [docs/self-hosting.md](docs/self-hosting.md#first-run). If beeper-server ever loses its
-   session, Klatchly shows a banner and notifies your devices, and Settings → Beeper signs it in again and verifies
-   it, from a phone too ([docs/beeper-server.md](docs/beeper-server.md), § 4.2).
-2. **Start**: `docker compose up -d`.
-3. **Point your reverse proxy** at `127.0.0.1:${KLATCHLY_PORT}` (`deploy/Caddyfile.example`) and add its address to
-   `KLATCHLY_TRUSTED_PROXIES`.
-4. **Enroll your first passkey**: `docker compose exec klatchly /nodejs/bin/node /app/dist/cli.js enroll` prints a
-   one-time code; open `https://<your host>/enroll` and enter it.
+**2. Sign beeper-server in to your Beeper account**
 
-Updating: `docker compose up -d --build --no-deps klatchly` updates Klatchly alone; beeper-server is upgraded as a
-separate step, with a backup and a way back ([docs/self-hosting.md](docs/self-hosting.md#updates)).
+```sh
+docker compose up -d beeper-server
+scripts/beeper-signin.sh
+```
+
+The script asks for your account's e-mail address and the code Beeper sends you, and writes the access token to the
+file named by `BEEPER_TOKEN_PATH` (mode 0400, owned by `KLATCHLY_UID`) without printing it. Then verify the server's
+device from your other Beeper device. Step by step: [docs/self-hosting.md](docs/self-hosting.md#first-run).
+
+> [!CAUTION]
+> A beeper-server that is signed out (not signed in yet, or one that lost its session) lets anyone who can reach it
+> sign it in to *their* account: never publish its port.
+
+If beeper-server ever loses its session, Klatchly shows a banner and notifies your devices, and Settings → Beeper
+signs it in again and verifies it, from a phone too ([docs/beeper-server.md](docs/beeper-server.md), § 4.2).
+
+**3. Start and put it behind your reverse proxy**
+
+```sh
+docker compose up -d
+```
+
+Point your reverse proxy at `127.0.0.1:${KLATCHLY_PORT}` (`deploy/Caddyfile.example`) and add its address to
+`KLATCHLY_TRUSTED_PROXIES`.
+
+**4. Enroll your first passkey**
+
+```sh
+docker compose exec klatchly /nodejs/bin/node /app/dist/cli.js enroll
+```
+
+It prints a one-time code; open `https://<your host>/enroll` and enter it.
+
+<details>
+<summary><b>Updating</b></summary>
+<br>
+
+`docker compose up -d --build --no-deps klatchly` updates Klatchly alone; beeper-server is upgraded as a separate
+step, with a backup and a way back ([docs/self-hosting.md](docs/self-hosting.md#updates)).
+</details>
 
 Configuration reference (every variable, `compose.override.yml` examples, reverse-proxy notes):
 [docs/self-hosting.md](docs/self-hosting.md).
@@ -134,8 +178,8 @@ Settings → General → Sign-in lists your passkeys and signed-in devices; you 
 ## Packages and extensions
 
 Everything beyond the core is a **package** (`web/ext/<id>/`), composed into the image **at build time**: nothing is
-loaded at run time. The default list is `web/ext/packages.json`; `KLATCHLY_PACKAGES` in `.env` overrides it, and packages
-from another folder are added through a Docker build context (see `docs/self-hosting.md`).
+loaded at run time. The default list is `web/ext/packages.json`; `KLATCHLY_PACKAGES` in `.env` overrides it, and
+packages from another folder are added through a Docker build context (see `docs/self-hosting.md`).
 
 | Package | What it does |
 |---|---|
@@ -145,21 +189,25 @@ from another folder are added through a Docker build context (see `docs/self-hos
 | `writing` | Writing help (fix, translate the draft) and translation of received messages, on `llm`. |
 | `agents` | Conversations with your agents, and an agent that can follow a chat and write there (on `llm`). |
 | `transcribe` | Voice notes to text on demand, with NVIDIA Riva or an OpenAI-compatible speech-to-text provider. |
+| `mcp` | MCP access for AI agents (Claude, ChatGPT, Cursor…), each limited to the conversations of its profile ([docs/mcp.md](docs/mcp.md)). Not built in by default. |
 | `example` | A small, commented reference package for authors. Not built in by default. |
 
 Writing your own package: [docs/extensions.md](docs/extensions.md) (guide) and
 [docs/extension-api.md](docs/extension-api.md) (API reference and changelog).
 
-**A package runs inside the Klatchly server process, with all of its rights**, including the Beeper token. Its
-declared capabilities (network, files, listeners, processes) are checked at build time and shown in Settings →
-Extensions, but they are not a sandbox. Only build in packages whose code you have read, pinned to a commit.
+> [!WARNING]
+> **A package runs inside the Klatchly server process, with all of its rights**, including the Beeper token. Its
+> declared capabilities (network, files, listeners, processes) are checked at build time and shown in Settings →
+> Extensions, but they are not a sandbox. Only build in packages whose code you have read, pinned to a commit.
 
-## Security notes
+## Security
 
-- Putting on the internet an interface that gives access to all your messages is not something to do lightly.
-  If you choose to, you are responsible for securing it properly: keep the server and its images up to date, use
-  strong authentication (passkeys), restrict who can reach it where you can (VPN, private network, Cloudflare Access
-  or an IP allow-list in front of the reverse proxy), and watch its logs.
+> [!IMPORTANT]
+> Putting on the internet an interface that gives access to all your messages is not something to do lightly.
+> If you choose to, you are responsible for securing it properly: keep the server and its images up to date, use
+> strong authentication (passkeys), restrict who can reach it where you can (VPN, private network, Cloudflare Access
+> or an IP allow-list in front of the reverse proxy), and watch its logs.
+
 - The Beeper token held by Klatchly is your account's Matrix access token: it can read every chat and send as you,
   on every network. Treat the server, its `secrets/` directory, its data volumes and their backups accordingly
   (Klatchly's data volume holds the token too once beeper-server was signed in again from the app).
@@ -172,10 +220,6 @@ Extensions, but they are not a sandbox. Only build in packages whose code you ha
 
 ## Development
 
-Klatchly is developed with heavy use of AI coding assistants. Every change still goes through the same gates: typechecking,
-the unit and offline end-to-end tests, multi-reviewer passes on larger features, and the privacy and secret scans of the
-public export. Bugs are ours either way, so please report them.
-
 ```sh
 cd web
 npm ci
@@ -185,6 +229,10 @@ npm run typecheck && npm test && npm run build
 Node 24 is required. The tests never reach a real service (fake backends in the same process); the offline
 end-to-end scripts run in a pinned Playwright container (`web/test/e2e/run-offline.sh`). Contributions: see
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Klatchly is developed with heavy use of AI coding assistants. Every change still goes through the same gates:
+typechecking, the unit and offline end-to-end tests, multi-reviewer passes on larger features, and the privacy and
+secret scans of the public export. Bugs are ours either way, so please report them.
 
 ## Legal
 

@@ -85,6 +85,8 @@ export interface Payload {
   badge?: number;
   /** Texts the service worker needs, in the device's language. */
   labels?: { reply: string; read: string; placeholder: string; replyFailed: string };
+  /** (2.12) Shown without sound or vibration where the device allows it (Notification `silent`). */
+  silent?: boolean;
 }
 
 /** Push service host only: the full endpoint is a secret capability URL. */
@@ -138,7 +140,7 @@ export function wireMessage(p: Payload, sub: Sub): Record<string, unknown> {
     tag: p.tag,
     lang: sub.lang ?? DEFAULT_LANG,
     dir: 'auto',
-    silent: false,
+    silent: p.silent === true,
     icon: `${origin}/icon-192.png`,
     ...(p.ts ? { timestamp: p.ts } : {}),
     ...(Object.keys(data).length ? { data } : {}),

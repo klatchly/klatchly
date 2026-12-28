@@ -1,6 +1,7 @@
 import { augmentation, definePackage, lazyChunk } from '../../../client/src/sdk';
 import { launch, llmLabelIn, type WritingLaunch } from '../locales/launch';
 import { writingModule, writingPackage } from '../package';
+import { useFace } from './translations';
 
 // Writing's client half, on the launch path: which slots it fills (all lazy, from the Writing chunk) and the few
 // strings the core shows before that chunk arrives.
@@ -27,6 +28,20 @@ export default definePackage({
         Actions: lazyChunk(load, 'WritingActions'),
         Below: lazyChunk(load, 'WritingBelow'),
         Menu: lazyChunk(load, 'WritingMenuEntries'),
+        // Double-click / double-tap: the bubble turns over to the message's translation, and back (translations.ts,
+        // the store, is on the launch path; the work is in the chunk).
+        flip: {
+          useFlip: (chatID, m) => {
+            const face = useFace(chatID, m.id);
+            return { flipped: face === 'back', busy: face === 'busy' };
+          },
+          toggle: (chatID, m) => {
+            if (!m.text?.trim()) return false;
+            void load().then((w) => w.toggleFlip(chatID, m));
+            return true;
+          },
+          Back: lazyChunk(load, 'WritingBack'),
+        },
       },
     }),
   ],

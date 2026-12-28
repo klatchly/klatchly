@@ -16,7 +16,7 @@ const { BASE, check, open, enroll, logout, shot, done } = require('./lib');
     await page.goto(`${BASE}/chat/${encodeURIComponent(group)}`);
     await page.waitForSelector('.msg.other .sender');
     const rows = await page.$$eval('.msg.other', (els) =>
-      els.map((e) => ({ hue: e.style.getPropertyValue('--sh'), bg: getComputedStyle(e.querySelector('.bubble')).backgroundColor, name: e.querySelector('.sender')?.textContent })),
+      els.map((e) => ({ hue: e.dataset.tone ?? '', bg: getComputedStyle(e.querySelector('.bubble')).backgroundColor, name: e.querySelector('.sender')?.textContent })),
     );
     const bySender = new Map();
     for (const r of rows) if (r.name) bySender.set(r.name, r.hue);

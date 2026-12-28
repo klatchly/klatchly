@@ -28,6 +28,7 @@ import './boot.css';
 
 const Login = lazyChunk(() => import('./Auth'), 'Login');
 const Enroll = lazyChunk(() => import('./Auth'), 'Enroll');
+const AppStepUp = lazyChunk(() => import('./Auth'), 'AppStepUp');
 
 const root = createRoot(document.getElementById('root')!);
 const show = (node: ReactNode) => root.render(<StrictMode>{node}</StrictMode>);
@@ -158,7 +159,29 @@ function resetReloads(): void {
   }
 }
 
+/** /step-up/app: a paired mobile app's browser sheet (server/appstepup.ts). Nothing else: no session check, no worker. */
+const appStepUpPage = /^\/step-up\/app\/?$/.test(location.pathname);
+
+/**
+ * The ticket of /step-up/app (in the fragment, #ticket=…: never sent to the server by the page's GET), read once at
+ * launch; the fragment is then dropped from the address. Null when missing or malformed.
+ */
+function takeAppTicket(): string | null {
+  const raw = new URLSearchParams(location.hash.slice(1)).get('ticket');
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  return raw && /^[A-Za-z0-9_-]{43}$/.test(raw) ? raw : null;
+}
+
 function launch(): void {
+  if (appStepUpPage) {
+    const ticket = takeAppTicket();
+    show(
+      <Lazy fallback={splash} failed={<BootError />}>
+        <AppStepUp ticket={ticket} />
+      </Lazy>,
+    );
+    return;
+  }
   // /enroll: the enrolment screen whatever the session (as before the split); the check only says what it offers.
   if (/^\/enroll\/?$/.test(location.pathname)) {
     showEnroll();
@@ -269,4 +292,4 @@ function launch(): void {
 fitIOSViewport();
 watchKeyboard();
 launch();
-registerWorker();
+if (!appStepUpPage) registerWorker();

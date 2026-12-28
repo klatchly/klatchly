@@ -43,6 +43,15 @@ export default {
     noImage: 'Cette image ne peut pas être lue pour une traduction (JPEG, PNG, WebP ou GIF seulement).',
     reading: 'Lecture de l’image…',
     hide: 'Masquer la traduction',
+    // « du vietnamien », « de l’anglais » (noms de langue en minuscules, tous masculins).
+    from: (lang: string) => `Traduit ${/^[aeiouyéèêh]/i.test(lang) ? 'de l’' : 'du '}${lang}`,
+    into: (lang: string) => `Traduit en ${lang}`,
+    hintClick: 'double-clic pour l’original',
+    hintTap: 'touchez deux fois pour l’original',
+    showOriginal: 'Afficher l’original',
+    showTranslation: 'Afficher la traduction',
+    spoken: (text: string) => `Traduction : ${text}`,
+    spokenOriginal: 'Original',
   },
   menu: {
     translateTo: (lang: string) => `Traduire en ${lang}`,

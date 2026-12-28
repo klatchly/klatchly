@@ -32,6 +32,9 @@ export const TEST_CHAT = '!test:beeper.local';
 const SELF = '@sam:beeper.local';
 const MANY = process.env.R_ACCOUNTS === '1';
 const WITH_BRIDGES = process.env.R_BRIDGES === '1';
+// With R_THREADS=1: a Slack channel with threads (thread replies point at the thread's previous message through
+// linkedMessageID, as the Slack bridge's reply fallback does), for a look at threads by hand; no script uses it yet.
+const WITH_THREADS = process.env.R_THREADS === '1';
 const PAGE = 20;
 
 // ── People and accounts ──
@@ -242,6 +245,19 @@ function build() {
   });
   say(group, P.chloe, 44, { text: 'I can drive <strong>two</strong> people' });
   group.lastActivity = new Date(now - 44 * 60_000).toISOString();
+
+  if (WITH_THREADS) {
+    const sl = chat('!slack-general:beeper.local', { accountID: 'slackgo.T0001-U0001', title: '#general', type: 'group', capabilities: { thread: 2, reply: 0, edit: 2, delete: 2, reaction: 2 } }, [P.alice, P.bao, P.chloe, P.emma]);
+    const plan = say(sl, P.alice, 50, { text: 'Deploy plan for Friday?' });
+    const t1 = say(sl, P.bao, 48, { text: 'Friday works for me', linkedMessageID: plan.id });
+    say(sl, P.chloe, 47, { text: 'Lunch at noon, anyone?' });
+    const t2 = say(sl, P.me, 46, { text: 'I will write the checklist', linkedMessageID: t1.id });
+    const lunch = say(sl, P.emma, 45, { text: 'New office opens Monday' });
+    say(sl, P.alice, 44, { text: 'Great, thanks!', linkedMessageID: t2.id });
+    say(sl, P.bao, 43, { text: 'Which floor?', linkedMessageID: lunch.id });
+    say(sl, P.chloe, 42, { text: 'See you all tomorrow' });
+    sl.lastActivity = new Date(now - 42 * 60_000).toISOString();
+  }
 
   // Pictures: albums (one with more than four), a video (no poster: its first frame stands for it), a reply to a photo.
   const bob = chat('!bob:beeper.local', { accountID: 'telegram', title: 'Bob Smith', imgURL: mxc('avatar-bob') }, [P.bob]);

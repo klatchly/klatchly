@@ -25,7 +25,7 @@ import { agentsLabel } from './label.js';
 //         "id": "chat",                   required: stable id in Klatchly (conversations, chats' settings):
 //                                         [a-z0-9][a-z0-9_-]{0,31}; for "llm", [a-z][a-z0-9-]{0,31}. The runtime
 //                                         may add rules of its own (Hermes: "default" is its own profile, always
-//                                         in the space, never an inbox)
+//                                         in the space)
 //         "runtime": "hermes",            optional: "hermes" (default) or "llm" (no tools: answers from a model of
 //                                         the llm package, chosen in Settings → Default models; chats only)
 //         "profile": "chat",              optional: the runtime's name for it; for now it must be the id
@@ -40,7 +40,9 @@ import { agentsLabel } from './label.js';
 //                                         needs the same profiles in its
 //                                         delegation.backends.profile_routes)
 //         "inbox": "Recaps",              optional: title of the pinned conversation that receives the messages
-//                                         it posts itself (needs hermes_inbound_key_<id>); not for "default"
+//                                         it posts itself (needs hermes_inbound_key_<id>; for "default",
+//                                         hermes_inbound_key, and without it its messages go to the current
+//                                         conversation)
 //         "access": "limited",            what the host declares it can reach: "limited" | "extended" | "full".
 //                                         Klatchly cannot check it; shown as is. Absent: treated as the strongest
 //                                         ("full", with a warning that nothing was declared). Never the reverse.

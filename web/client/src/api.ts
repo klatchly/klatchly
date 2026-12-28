@@ -66,6 +66,9 @@ export const authApi = {
   loginVerify: (response: unknown) => request<{ ok: true }>('POST', '/auth/verify', { response }),
   enrollOptions: (code: string) => request<Record<string, unknown>>('POST', '/enroll/options', { code }),
   enrollVerify: (code: string, response: unknown, label: string) => request<{ ok: true }>('POST', '/enroll/verify', { code, response, label }),
+  // A paired app's step-up, confirmed on this page in a browser sheet (server/appstepup.ts): no session, the ticket.
+  appStepUpOptions: (ticket: string) => request<{ options: Record<string, unknown>; device: string; askedAgoS: number; from: string; sameNetwork: boolean }>('POST', '/app-step-up/options', { ticket }),
+  appStepUpConfirm: (ticket: string, response: unknown) => request<{ ok: true }>('POST', '/app-step-up/confirm', { ticket, response }),
 };
 
 // The boot entry's session check, handed to the app once (App.tsx's first session query) so a launch asks once.

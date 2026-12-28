@@ -64,9 +64,10 @@ const { BASE, TEST_CHAT, check, open, enroll, logout, shot, done } = require('..
   const out = await page.$eval('[data-testid=msg-translation]', (el) => el.textContent);
   const ms = Date.now() - t0;
   console.log(`     translated in ${ms} ms: ${out.slice(0, 120)}`);
-  check(!!(await page.$('[data-testid=msg-translation-text]')), 'translation shown under the message');
-  // The language it was asked for, named in the UI language (the text itself is the model's).
-  check(out.includes(new Intl.DisplayNames(['fr'], { type: 'language' }).of(read.at(-1))), `its language named (${read.at(-1)})`);
+  check(!!(await page.$('[data-testid=msg-translation-text]')), 'translation shown on the back of the bubble');
+  // The language it was asked for (the label names the original's when sure, else this one).
+  const asked = await page.$eval('[data-testid=msg-translation]', (el) => el.dataset.target);
+  check(asked === read.at(-1) && /^Traduit /.test(out), `its language (${asked}): "${out.slice(0, 60)}"`);
   await shot(page, 'translate-result');
   // Kept on the server: still there after a reload.
   await page.reload();
@@ -74,8 +75,10 @@ const { BASE, TEST_CHAT, check, open, enroll, logout, shot, done } = require('..
   const kept = await page.waitForSelector('[data-testid=msg-translation-text]', { timeout: 8000 }).then(() => true, () => false);
   check(kept, 'translation still shown after a reload');
   const hidden = page.waitForResponse((r) => r.url().includes('/api/translations/hide'));
+  await page.waitForTimeout(600);
   await page.click('[data-testid=translation-close]');
-  check(!(await page.$('[data-testid=msg-translation]')), 'translation can be hidden');
+  const turned = await page.waitForSelector('[data-testid=msg-translation]', { state: 'detached', timeout: 3000 }).then(() => true, () => false);
+  check(turned, 'the button turns the bubble back to the original');
   await hidden;
   // After the reload, once the chat's kept translations have come (not a fixed wait).
   const listed = page.waitForResponse((r) => r.url().includes('/api/translations?'));
@@ -84,6 +87,41 @@ const { BASE, TEST_CHAT, check, open, enroll, logout, shot, done } = require('..
   await listed;
   await page.waitForTimeout(300);
   check(!(await page.$('[data-testid=msg-translation]')), 'a hidden translation stays hidden after a reload');
+
+  // Double-click: the bubble turns over to its translation (the first language for received messages, the second
+  // when the message is already in the first), in a half tint of the sender's fill with an outline in their line
+  // colour; again, back to the original (extension API 2.19).
+  const card = page.locator('[data-testid=msg]:has([data-testid=msg-text]) .flip-card').last();
+  await card.locator('[data-testid=bubble] time').dblclick();
+  const back = card.locator('[data-testid=bubble-back]');
+  await back.waitFor({ timeout: 30000 });
+  await page.waitForTimeout(600); // the turn
+  const flipped = await card.evaluate((el) => {
+    const b = el.querySelector('[data-testid=bubble-back]');
+    const f = el.querySelector('.flip-front');
+    return {
+      target: b.querySelector('[data-testid=msg-translation]')?.dataset.target,
+      bg: getComputedStyle(b).backgroundColor,
+      frontBg: getComputedStyle(el.querySelector('[data-testid=bubble]')).backgroundColor,
+      shadow: getComputedStyle(b).boxShadow,
+      line: getComputedStyle(el.closest('.msg')).getPropertyValue('--bubble-line').trim(),
+      frontHidden: f.hidden && f.getAttribute('aria-hidden') === 'true',
+      width: b.getBoundingClientRect().width,
+      row: el.closest('.msg').getBoundingClientRect().width,
+    };
+  });
+  console.log(`     double-click: ${JSON.stringify(flipped)}`);
+  check(read.slice(0, 2).includes(flipped.target), `double-click turns it over to a reading language (${flipped.target})`);
+  const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  check(
+    flipped.bg !== 'rgba(0, 0, 0, 0)' && flipped.bg !== flipped.frontBg && flipped.shadow.includes(rgb(flipped.line)) && flipped.shadow.includes('inset') && flipped.frontHidden,
+    "the back is a half tint with an outline in the sender's line colour; the front is hidden, also from screen readers",
+  );
+  check(flipped.width < flipped.row, `the back is not stretched to the row (${Math.round(flipped.width)} < ${Math.round(flipped.row)})`);
+  await shot(page, 'translate-flip');
+  await back.dblclick();
+  const original = await back.waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false);
+  check(original, 'double-click again: back to the original');
 
   // A real chat: menu only, nothing translated.
   const real = await page.evaluate(async (test) => (await (await fetch('/api/chats?limit=20')).json()).items.find((c) => c.id !== test && c.preview?.text)?.id, TEST_CHAT);

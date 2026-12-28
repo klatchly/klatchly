@@ -10,8 +10,9 @@ import { agentKeys } from './launch';
 
 // Agents space. Agents are Hermes profiles, named and described by the instance's manifest (server/manifest.ts). The left column
 // lists the Klatchly conversations of every agent like the chat list (filter by agent, grouped by pinned / today /
-// week / older); a row opens like a chat; a long press (touch) or right click opens its menu: rename, pin,
-// delete. The right pane shows the agents home when no conversation is open (on a phone it opens from the
+// week / older); a row opens like a chat; a long press (touch) or right click opens its menu: select, rename, pin,
+// delete. Select (that menu, or the header's button) turns the rows into checkboxes: several conversations archived
+// or deleted at once (agents 3.6), never one started elsewhere. The right pane shows the agents home when no conversation is open (on a phone it opens from the
 // "Your agents" row): one card per agent with what it does, its helpers, recent conversations and a start button.
 
 export function useAgents() {
@@ -227,7 +228,7 @@ export async function renameSession(qc: QueryClient, id: string, title: string):
  * Menu + rename/delete dialogs of a conversation. `open(session, at)` shows the menu; `extra` adds entries
  * (the conversation header adds its own).
  */
-export function useConversationActions(onDeleted: (id: string) => void, onError: (msg: string) => void) {
+export function useConversationActions(onDeleted: (id: string) => void, onError: (msg: string) => void, onSelect?: (s: SpaceSession) => void) {
   const t = useT();
   const qc = useQueryClient();
   const [menu, setMenu] = useState<{ s: SpaceSession; at: MenuAt; extra: MenuItem[] } | null>(null);
@@ -246,10 +247,13 @@ export function useConversationActions(onDeleted: (id: string) => void, onError:
           title={sessionTitle(menu.s, t)}
           onClose={() => setMenu(null)}
           items={[
+            // The list's selection (several conversations archived or deleted at once), from this one.
+            ...(onSelect && !menu.s.readOnly ? [{ id: 'select', label: t.agentSpace.select, run: () => onSelect(menu.s) }] : []),
             // Rename and pin only where the agent's runtime can (feature `organize`).
             ...(canOrganize(menu.s.agent) ? [{ id: 'rename', label: t.agentSpace.rename, run: () => setRename(menu.s) }] : []),
             ...menu.extra,
-            ...(canOrganize(menu.s.agent) ? [{
+            // An inbox stays pinned (the server pins it again at its next message): no Unpin.
+            ...(canOrganize(menu.s.agent) && !(menu.s.inbox && menu.s.pinned) ? [{
               id: 'pin',
               label: menu.s.pinned ? t.agentSpace.unpin : t.agentSpace.pin,
               run: () => {
@@ -442,23 +446,67 @@ export function SourceBadge({ source }: { source: string }) {
   );
 }
 
-function ConversationRow({ s, active, running, agents, showAgent, onMenu }: { s: SpaceSession; active: boolean; running: boolean; agents?: SpaceAgent[]; showAgent: boolean; onMenu: (s: SpaceSession, at: MenuAt) => void }) {
+/** A row while the list selects: whether it is selected, whether it can be (not: started elsewhere), the toggle. */
+type RowSelect = { on: boolean; disabled: boolean; toggle: () => void };
+
+function ConversationRow({ s, active, running, agents, showAgent, onMenu, select }: { s: SpaceSession; active: boolean; running: boolean; agents?: SpaceAgent[]; showAgent: boolean; onMenu: (s: SpaceSession, at: MenuAt) => void; select?: RowSelect }) {
   const t = useT();
   const [, navigate] = useLocation();
   const label = agentLabel(agents, s.agent);
   const press = useRowPress((at) => onMenu(s, at));
   const unread = s.unread > 0 && !active;
   const href = `/agents/${s.id}`;
-  const preview = previewLine(s.preview);
+  const common = {
+    'data-testid': 'agent-conv-row',
+    'data-session-id': s.id,
+    'data-agent': s.agent,
+    'data-source': s.source ?? OWN_SOURCE,
+  };
+  const body = (
+    <>
+      <AgentAvatar name={s.agent} label={label} size={40} />
+      <RowMain s={s} label={label} unread={unread} running={running} agents={agents} showAgent={showAgent} />
+    </>
+  );
+  // Selecting: the row is a checkbox (tap, Space or Enter toggles it); one started elsewhere cannot be selected.
+  if (select) {
+    const toggle = () => !select.disabled && select.toggle();
+    return (
+      <div
+        role="checkbox"
+        aria-checked={select.on}
+        aria-disabled={select.disabled || undefined}
+        aria-label={sessionTitle(s, t)}
+        title={select.disabled ? t.agentSpace.notSelectable : undefined}
+        tabIndex={0}
+        className={`chat-row agent-conv selecting ${select.on ? 'selected' : ''} ${select.disabled ? 'unselectable' : ''} ${unread ? 'unread' : ''}`}
+        data-selected={select.on ? 'true' : 'false'}
+        {...common}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <span className={`agent-check ${select.on ? 'on' : ''}`} aria-hidden="true" data-testid="agent-conv-check">
+          {select.on && (
+            <svg viewBox="0 0 24 24" width="16" height="16">
+              <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </span>
+        {body}
+      </div>
+    );
+  }
   return (
     <a
       href={href}
       className={`chat-row agent-conv ${active ? 'active' : ''} ${unread ? 'unread' : ''}`}
       aria-current={active ? 'page' : undefined}
-      data-testid="agent-conv-row"
-      data-session-id={s.id}
-      data-agent={s.agent}
-      data-source={s.source ?? OWN_SOURCE}
+      {...common}
       {...(s.readOnly ? {} : press.handlers)}
       onClick={(e) => {
         e.preventDefault();
@@ -469,7 +517,15 @@ function ConversationRow({ s, active, running, agents, showAgent, onMenu }: { s:
         navigate(href, { state: fromListState() });
       }}
     >
-      <AgentAvatar name={s.agent} label={label} size={40} />
+      {body}
+    </a>
+  );
+}
+
+function RowMain({ s, label, unread, running, agents, showAgent }: { s: SpaceSession; label: string; unread: boolean; running: boolean; agents?: SpaceAgent[]; showAgent: boolean }) {
+  const t = useT();
+  const preview = previewLine(s.preview);
+  return (
       <span className="chat-row-main">
         <span className="chat-row-top">
           <span className="chat-title" data-testid="agent-conv-title">
@@ -504,7 +560,6 @@ function ConversationRow({ s, active, running, agents, showAgent, onMenu }: { s:
           )}
         </span>
       </span>
-    </a>
   );
 }
 
@@ -643,6 +698,138 @@ function FilterSheet({ at, agents, sources, unreadOf, onClose }: { at: MenuAt; a
   );
 }
 
+// ── Selecting several conversations: archived or deleted at once ─────────────
+
+/** A conversation the list can select: one of Klatchly's (those started elsewhere are read-only here). */
+const selectable = (s: SpaceSession) => !s.readOnly;
+
+type SessionsData = Awaited<ReturnType<typeof api.spaceSessions>>;
+
+function BulkDeleteDialog({ count, onDone }: { count: number; onDone: (yes: boolean) => void }) {
+  const t = useT();
+  const ref = useModal(true);
+  return (
+    <dialog ref={ref} className="confirm" aria-label={t.agentSpace.bulkDeleteTitle(count)} data-testid="agents-confirm-bulk-delete" onCancel={() => onDone(false)} onClose={() => onDone(false)}>
+      <p>{t.agentSpace.bulkDeleteConfirm(count)}</p>
+      <div className="confirm-actions">
+        <button type="button" className="text-btn" onClick={() => onDone(false)} autoFocus>
+          {t.common.cancel}
+        </button>
+        <button type="button" className="text-btn danger" data-testid="agents-confirm-bulk-delete-yes" onClick={() => onDone(true)}>
+          {t.agentSpace.deleteCount(count)}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/**
+ * The list's selection: entered from the header's Select button or a row's menu (long press, right click), left with
+ * Cancel or Escape. `run` archives or deletes the conversations given: gone from the list at once, put back if the
+ * server did not do them; the failed ones stay selected, a toast says how it went.
+ */
+function useSelection(activeID: string | undefined, flash: (text: string) => void) {
+  const t = useT();
+  const qc = useQueryClient();
+  const [, navigate] = useLocation();
+  const [on, setOn] = useState(false);
+  const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const stop = () => {
+    setOn(false);
+    setIds(new Set());
+    setConfirming(false);
+  };
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      // A dialog or a menu open takes its own Escape.
+      if (e.key !== 'Escape' || document.querySelector('dialog[open], .menu-backdrop')) return;
+      stop();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [on]);
+  const run = async (action: 'archive' | 'delete', list: SpaceSession[], skippedHere: number) => {
+    if (busy || !list.length) return;
+    setBusy(true);
+    const key = agentKeys.sessions;
+    await qc.cancelQueries({ queryKey: key });
+    const before = qc.getQueryData<SessionsData>(key);
+    const asked = new Set(list.map((s) => s.id));
+    qc.setQueryData<SessionsData>(key, (d) => (d ? { ...d, sessions: d.sessions.filter((s) => !asked.has(s.id)) } : d));
+    try {
+      const r = await api.spaceBulk(action, [...asked]);
+      const done = new Set(r.done);
+      // Back in the list: every one not done (failed, or skipped by the server).
+      if (before) qc.setQueryData<SessionsData>(key, (d) => (d ? { ...d, sessions: before.sessions.filter((s) => !done.has(s.id)) } : d));
+      if (action === 'delete') for (const id of done) qc.removeQueries({ queryKey: ['agents-space', 'messages', id] });
+      if (activeID && done.has(activeID)) navigate('/agents', { replace: true });
+      const failed = r.failed.map((f) => f.id);
+      const skipped = r.skipped.length + skippedHere;
+      const parts = [action === 'archive' ? t.agentSpace.archivedCount(done.size) : t.agentSpace.deletedCount(done.size)];
+      if (failed.length) parts.push(t.agentSpace.failedCount(failed.length));
+      if (skipped) parts.push(t.agentSpace.skippedCount(skipped));
+      flash(parts.join(', '));
+      if (failed.length) setIds(new Set(failed));
+      else stop();
+    } catch {
+      if (before) qc.setQueryData(key, before);
+      flash(t.agentSpace.actionFailed);
+    } finally {
+      setBusy(false);
+      void qc.invalidateQueries({ queryKey: key });
+    }
+  };
+  return {
+    on,
+    busy,
+    confirming,
+    has: (id: string) => ids.has(id),
+    start: (first?: SpaceSession) => {
+      setOn(true);
+      setIds(new Set(first && selectable(first) ? [first.id] : []));
+    },
+    stop,
+    set: (next: string[]) => setIds(new Set(next)),
+    toggle: (id: string) =>
+      setIds((cur) => {
+        const next = new Set(cur);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      }),
+    confirm: setConfirming,
+    run,
+  };
+}
+
+function SelectIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="17" height="17" rx="4" fill="none" stroke="currentColor" strokeWidth="2" />
+      <path d="M8 12.3l2.7 2.7L16.2 9.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ArchiveIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2" />
+      <path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 /**
  * Left column of the agents space: one control row (search, Filter: agents, sources, unread only), the "Your
  * agents" entry (the home pane; on a phone the only way to it) and "Automations" (when an agent has scheduled
@@ -661,9 +848,20 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
   const [readingAll, setReadingAll] = useState(false);
   const [query, setQuery] = useState('');
   const [filterAt, setFilterAt] = useState<MenuAt | null>(null);
-  const actions = useConversationActions((id) => {
-    if (location === `/agents/${id}`) navigate('/agents', { replace: true });
-  }, flash);
+  const select = useSelection(activeID, flash);
+  // Selecting hides the search field: its query goes with it, so the list (and Select all) is not narrowed by text
+  // nobody sees. A filter stays, shown in the selection bar.
+  const startSelect = (first?: SpaceSession) => {
+    setQuery('');
+    select.start(first);
+  };
+  const actions = useConversationActions(
+    (id) => {
+      if (location === `/agents/${id}`) navigate('/agents', { replace: true });
+    },
+    flash,
+    startSelect,
+  );
   const sourceName = useSourceLabel();
   const stored = useListFilter();
   const f: ListFilter = stored.agent && !agents?.some((a) => a.name === stored.agent) ? { ...stored, agent: null } : stored;
@@ -688,6 +886,28 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
   const filterAgent = agents?.find((a) => a.name === filter);
   // Something hides conversations (search, a filter): an empty list says "no match", not "no conversations yet".
   const narrowed = !!query.trim() || filterCount > 0 || (f.hide.length > 0 && all.some((s) => f.hide.includes(s.source ?? OWN_SOURCE)));
+  // The selection: only rows that can be selected (not started elsewhere) and still listed count.
+  const visibleSelectable = sessions.filter(selectable);
+  const chosen = all.filter((s) => selectable(s) && select.has(s.id));
+  const canArchive = (agent: string) => agents?.find((a) => a.name === agent)?.features.archive === true;
+  const archivable = chosen.filter((s) => canArchive(s.agent));
+  const allOn = visibleSelectable.length > 0 && visibleSelectable.every((s) => select.has(s.id));
+  const filterButton = (
+    <button
+      type="button"
+      className={`agents-filter-btn ${filterCount ? 'on' : ''}`}
+      aria-haspopup="dialog"
+      aria-expanded={!!filterAt}
+      data-testid="agents-filter-btn"
+      onClick={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        setFilterAt(window.matchMedia('(pointer: coarse)').matches ? { sheet: true } : { x: r.right - 300, y: r.bottom + 4 });
+      }}
+    >
+      <FilterIcon />
+      <span>{filterCount ? t.agentSpace.filterCount(filterCount) : t.agentSpace.filter}</span>
+    </button>
+  );
   const openPlace = (href: string, here: boolean) => (e: MouseEvent) => {
     e.preventDefault();
     if (!here) navigate(href, { state: fromListState() });
@@ -699,6 +919,11 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
         <span className={`conn-dot ${online ? 'on' : 'off'}`} title={online ? t.shell.connected : t.shell.reconnecting} data-testid="conn-dot" />
         {tabs}
         <span className="header-actions">
+          {!select.on && all.some(selectable) && (
+            <button type="button" className="icon-btn" aria-label={t.agentSpace.selectConversations} title={t.agentSpace.selectConversations} data-testid="agents-select" onClick={() => startSelect()}>
+              <SelectIcon />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -718,6 +943,23 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
           </button>
         </span>
       </header>
+      {select.on ? (
+        <div className="agents-select-bar" data-testid="agents-select-bar">
+          <span className="agents-select-count" role="status" data-testid="agents-select-count">
+            {t.agentSpace.selectedCount(chosen.length)}
+          </span>
+          <button
+            type="button"
+            className="text-btn"
+            data-testid="agents-select-all"
+            disabled={!visibleSelectable.length}
+            onClick={() => select.set(allOn ? [] : visibleSelectable.map((s) => s.id))}
+          >
+            {allOn ? t.agentSpace.deselectAll : t.agentSpace.selectAll}
+          </button>
+          {filterCount > 0 && filterButton}
+        </div>
+      ) : (
       <div className="search-bar agents-controls" data-testid="agents-controls">
         <input
           type="search"
@@ -729,23 +971,11 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
         />
-        <button
-          type="button"
-          className={`agents-filter-btn ${filterCount ? 'on' : ''}`}
-          aria-haspopup="dialog"
-          aria-expanded={!!filterAt}
-          data-testid="agents-filter-btn"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            setFilterAt(window.matchMedia('(pointer: coarse)').matches ? { sheet: true } : { x: r.right - 300, y: r.bottom + 4 });
-          }}
-        >
-          <FilterIcon />
-          <span>{filterCount ? t.agentSpace.filterCount(filterCount) : t.agentSpace.filter}</span>
-        </button>
+        {filterButton}
       </div>
+      )}
       <div className="space-scroll" data-testid="agents-pane">
-        {agents && agents.length > 0 && (
+        {!select.on && agents && agents.length > 0 && (
           <a href="/agents/overview" className={`chat-row agents-home-row ${homeActive ? 'active' : ''}`} aria-current={homeActive ? 'page' : undefined} data-testid="agents-home-row" onClick={openPlace('/agents/overview', location === '/agents/overview' || (location === '/agents' && !phoneLayout()))}>
             <span className="agents-stack" aria-hidden="true">
               {agents.slice(0, 3).map((a) => (
@@ -761,7 +991,7 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
             </svg>
           </a>
         )}
-        {jobs.length > 0 && (
+        {!select.on && jobs.length > 0 && (
           <a href="/agents/automations" className={`chat-row agents-home-row ${automationsActive ? 'active' : ''}`} aria-current={automationsActive ? 'page' : undefined} data-testid="agents-automations-row" onClick={openPlace('/agents/automations', location === '/agents/automations')}>
             <span className="agents-auto-mark" aria-hidden="true">
               <ClockIcon />
@@ -775,7 +1005,7 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
             </svg>
           </a>
         )}
-        {sessions.some((s) => s.unread > 0) && (
+        {!select.on && sessions.some((s) => s.unread > 0) && (
           <div className="list-actions agent-read-all">
             <button
               type="button"
@@ -849,13 +1079,52 @@ export function AgentsPane({ activeID, homeActive, automationsActive, online, on
                 <section key={g.id} className="agent-group" data-group={g.id}>
                   <h2 className="space-group">{g.label}</h2>
                   {g.rows.map((s) => (
-                    <ConversationRow key={s.id} s={s} active={s.id === activeID} running={active.has(s.id)} agents={agents} showAgent={multi && !filter} onMenu={(x, at) => actions.open(x, at)} />
+                    <ConversationRow
+                      key={s.id}
+                      s={s}
+                      active={s.id === activeID}
+                      running={active.has(s.id)}
+                      agents={agents}
+                      showAgent={multi && !filter}
+                      onMenu={(x, at) => actions.open(x, at)}
+                      select={select.on ? { on: select.has(s.id), disabled: !selectable(s), toggle: () => select.toggle(s.id) } : undefined}
+                    />
                   ))}
                 </section>
               ))}
           </div>
         )}
       </div>
+      {select.on && (
+        <div className="agents-bulk-bar" role="toolbar" aria-label={t.agentSpace.selectionActions} data-testid="agents-bulk-bar">
+          <button type="button" className="space-btn" data-testid="agents-bulk-cancel" onClick={select.stop}>
+            {t.common.cancel}
+          </button>
+          <span className="agents-bulk-gap" />
+          <button
+            type="button"
+            className="space-btn"
+            data-testid="agents-bulk-archive"
+            disabled={!archivable.length || select.busy}
+            title={chosen.length && !archivable.length ? t.agentSpace.archiveUnsupported : undefined}
+            onClick={() => void select.run('archive', archivable, chosen.length - archivable.length)}
+          >
+            <ArchiveIcon /> {t.agentSpace.archive}
+          </button>
+          <button type="button" className="space-btn danger" data-testid="agents-bulk-delete" disabled={!chosen.length || select.busy} onClick={() => select.confirm(true)}>
+            <TrashIcon /> {t.agentSpace.delete}
+          </button>
+        </div>
+      )}
+      {select.confirming && (
+        <BulkDeleteDialog
+          count={chosen.length}
+          onDone={(yes) => {
+            select.confirm(false);
+            if (yes) void select.run('delete', chosen, 0);
+          }}
+        />
+      )}
       {filterAt && agents && <FilterSheet at={filterAt} agents={agents} sources={sources} unreadOf={unreadOf} onClose={() => setFilterAt(null)} />}
       {picker.element}
       {actions.element}

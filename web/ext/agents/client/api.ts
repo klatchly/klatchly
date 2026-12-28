@@ -45,6 +45,21 @@ export interface AgentFeatures {
   organize: boolean;
   helpers: boolean;
   approvals: boolean;
+  /** Its runs may ask questions (Hermes' clarify tool). */
+  clarify: boolean;
+  /** Its conversations can be archived (kept by the runtime, no longer listed); absent from a server before agents 3.6. */
+  archive?: boolean;
+  /**
+   * A conversation it refuses after a turn it lost (it restarted mid-turn) can be taken up again (spaceRecover); absent
+   * from a server before agents 3.7.
+   */
+  recover?: boolean;
+}
+/** POST /agents/sessions/bulk: each conversation done, skipped (started elsewhere; cannot be archived) or failed. */
+export interface BulkResult {
+  done: string[];
+  skipped: { id: string; reason: 'read_only' | 'unsupported' }[];
+  failed: { id: string; error: 'busy' | 'not_found' | 'upstream' }[];
 }
 export interface SpaceAgent {
   name: string;
@@ -56,12 +71,26 @@ export interface SpaceAgent {
   helpers: string[];
   available: boolean;
 }
+export interface InboundAction {
+  label: string;
+  reply: string;
+}
+export interface InboundFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
 export type SpaceItem =
   | { kind: 'user'; id: string; ts: number; text: string; images: number }
   | { kind: 'assistant'; id: string; ts: number; text: string }
   /** `agents[i]`: profiles tool call i delegated to (delegate_task in a group conversation). */
   | { kind: 'tools'; id: string; ts: number; tools: string[]; agents?: string[][] }
-  | { kind: 'inbound'; id: string; ts: number; text: string }
+  /**
+   * A message the agent posted itself; `actions`: buttons whose reply a tap sends (once: `chosen` is the one tapped);
+   * `files`: pictures and PDFs, served at /api/agents/files/<id> (absent once past their time).
+   */
+  | { kind: 'inbound'; id: string; ts: number; text: string; actions?: InboundAction[]; chosen?: number; files?: InboundFile[] }
   /** A helper agent's result in a group conversation (`agent` null: unknown profile). */
   | { kind: 'helper'; id: string; ts: number; agent: string | null; ok: boolean; text: string };
 
@@ -165,6 +194,8 @@ export const api = {
   spacePatch: (id: string, patch: { title?: string; pinned?: boolean }) => request<{ session: SpaceSession }>('PATCH', `/agents/sessions/${enc(id)}`, patch),
   spaceSetHelpers: (id: string, helpers: string[]) => request<{ helpers: string[] }>('PUT', `/agents/sessions/${enc(id)}/helpers`, { helpers }),
   spaceDelete: (id: string) => request<{ ok: true }>('DELETE', `/agents/sessions/${enc(id)}`),
+  /** Several conversations archived or deleted at once (at most 100). */
+  spaceBulk: (action: 'archive' | 'delete', ids: string[]) => request<BulkResult>('POST', '/agents/sessions/bulk', { action, ids }),
   spaceReadAll: (agent?: string) => request<{ marked: number }>('POST', '/agents/sessions/read', agent ? { agent } : {}),
   spaceMessages: (id: string) =>
     request<{ items: SpaceItem[]; run: string | null; agent: string; helpers: string[]; readOnly?: boolean; source?: string | null }>('GET', `/agents/sessions/${enc(id)}/messages`),
@@ -173,8 +204,15 @@ export const api = {
   spaceJobControl: (agent: string, id: string, action: 'pause' | 'resume') => request<{ job: SpaceJob }>('POST', `/agents/jobs/${enc(id)}/${action}`, { agent }),
   spaceSend: (id: string, text: string, images: string[]) =>
     request<{ run: string }>('POST', `/agents/sessions/${enc(id)}/messages`, images.length ? { text, images } : { text }),
+  /** A posted message's button (`item`: its id without the history's "in-" prefix): its reply sent, once. */
+  spaceAction: (item: string, index: number) => request<{ run: string; chosen: number }>('POST', `/agents/inbound/${enc(item)}/action`, { index }),
+  /** The conversation's lost turn given up (capability recover): its next turn runs again. */
+  spaceRecover: (id: string) => request<{ result: 'recovered' | 'not_needed' }>('POST', `/agents/sessions/${enc(id)}/recover`, {}),
   spaceStop: (run: string) => request<{ ok: true }>('POST', `/agents/runs/${enc(run)}/stop`, {}),
   spaceApproval: (run: string, choice: 'once' | 'deny') => request<{ ok: true }>('POST', `/agents/runs/${enc(run)}/approval`, { choice }),
+  /** A question of the run answered: offered labels (one unless multi-select), a text of one's own, or skipped. */
+  spaceClarify: (run: string, id: string, answer: { choices: string[] } | { text: string } | { skip: true }) =>
+    request<{ ok: true }>('POST', `/agents/runs/${enc(run)}/clarify`, { id, ...answer }),
   setChatAgent: (chatID: string, patch: Partial<Omit<ChatAgentConfig, 'updatedAt'>>) =>
     request<{ config: ChatAgentConfig }>('PUT', '/chatagent/chat', { chatID, ...patch }),
   removeChatAgent: (chatID: string) => request<{ ok: true }>('DELETE', `/chatagent/chat${qs({ chatID })}`),

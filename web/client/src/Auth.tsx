@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { authApi as api, HttpError } from './api';
 import { useBootT } from './i18n';
@@ -154,6 +154,109 @@ export function Enroll({ onDone, methods }: { onDone: () => void; methods?: Logi
           </button>
         )}
       </form>
+    </main>
+  );
+}
+
+/** Where the page sends the app's browser sheet back: always this fixed address (server/appstepup.ts APP_STEP_UP_CALLBACK). */
+const APP_CALLBACK = 'klatchly://step-up';
+
+/**
+ * /step-up/app, in a paired mobile app's browser sheet (server/appstepup.ts), with no session: names the app that
+ * asks, confirms with a passkey on the ticket's challenge, then sends the sheet back to the app's fixed address
+ * (klatchly://step-up?ok=1, or ?error=cancelled|expired). The app then redeems the confirmation with its verifier.
+ */
+export function AppStepUp({ ticket }: { ticket: string | null }) {
+  const t = useBootT();
+  const [state, setState] = useState<State | 'done'>('idle');
+  const [asker, setAsker] = useState<{ device: string; askedAgoS: number; from: string; sameNetwork: boolean }>();
+  const [note, setNote] = useState<string>();
+  const [expired, setExpired] = useState(!ticket);
+  // Options asked when the page opens (to name the app), used by the first try; a new challenge for each try after.
+  const ready = useRef<Record<string, unknown>>(undefined);
+  const back = (query: string) => window.location.replace(`${APP_CALLBACK}?${query}`);
+  const options = async () => {
+    try {
+      const { options: o, ...who } = await api.appStepUpOptions(ticket!);
+      setAsker(who);
+      return o;
+    } catch (e) {
+      // The ticket expired, already used, or void after wrong tries: start again from the app.
+      if (e instanceof HttpError && e.status === 400) setExpired(true);
+      throw e;
+    }
+  };
+  useEffect(() => {
+    if (!ticket) return;
+    let live = true;
+    options().then(
+      (o) => void (live && (ready.current = o)),
+      () => {},
+    );
+    return () => void (live = false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ticket]);
+  const confirm = async () => {
+    setState('busy');
+    setNote(undefined);
+    try {
+      const response = await passkeyAssertion(() => {
+        const o = ready.current;
+        ready.current = undefined;
+        return o ? Promise.resolve(o) : options();
+      });
+      await api.appStepUpConfirm(ticket!, response);
+      setState('done');
+      back('ok=1');
+    } catch (e) {
+      setState('error');
+      setNote(e instanceof HttpError && e.status === 429 ? t.locked : t.appStepUpFailed);
+    }
+  };
+  if (expired) {
+    return (
+      <main className="gate gate-error">
+        <div className="gate-mark" aria-hidden="true" />
+        <p className="gate-text" role="alert" data-testid="app-stepup-expired">
+          {t.appStepUpExpired}
+        </p>
+        <button type="button" className="gate-provider" data-testid="app-stepup-back" onClick={() => back('error=expired')}>
+          {t.appStepUpCancel}
+        </button>
+      </main>
+    );
+  }
+  return (
+    <main className={`gate gate-${state === 'done' ? 'busy' : state}`}>
+      <div className="gate-mark" aria-hidden="true" />
+      <p className="gate-text" data-testid="app-stepup-text">
+        {state === 'done' ? t.appStepUpDone : asker ? t.appStepUpFor(asker.device) : '\u00a0'}
+      </p>
+      {asker && state !== 'done' && (
+        <p className="gate-text gate-sub" data-testid="app-stepup-asked">
+          {t.appStepUpAsked(asker.askedAgoS, asker.from)}
+        </p>
+      )}
+      {asker && !asker.sameNetwork && state !== 'done' && (
+        <p className="gate-warn" role="alert" data-testid="app-stepup-other-network">
+          {t.appStepUpOtherNetwork}
+        </p>
+      )}
+      {note && (
+        <p className="gate-note" role="alert" data-testid="app-stepup-note">
+          {note}
+        </p>
+      )}
+      {state !== 'done' && (
+        <div className="gate-actions">
+          <button type="button" className="gate-provider" data-testid="app-stepup-confirm" disabled={state === 'busy'} onClick={() => void confirm()}>
+            {t.appStepUpConfirm}
+          </button>
+          <button type="button" className="gate-provider gate-secondary" data-testid="app-stepup-cancel" disabled={state === 'busy'} onClick={() => back('error=cancelled')}>
+            {t.appStepUpCancel}
+          </button>
+        </div>
+      )}
     </main>
   );
 }

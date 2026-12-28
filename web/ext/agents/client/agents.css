@@ -135,6 +135,23 @@
 .agents-conv .bubble { max-width: 100%; overflow-wrap: anywhere; }
 .agents-conv .msg.other { max-width: min(88%, 760px); }
 .agents-inbound .bubble { border-left: 3px solid var(--accent); }
+/* A posted message's files and buttons (agents 3.3). */
+.agents-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.agents-file-img { display: block; line-height: 0; }
+.agents-file-img img { max-width: min(100%, 320px); max-height: 240px; border-radius: 8px; object-fit: contain; background: var(--pane); }
+.agents-file-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; font-size: 13.5px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--pane); color: var(--text); text-decoration: none;
+}
+.agents-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.agents-file-size { color: var(--muted); font-size: 12px; flex-shrink: 0; }
+.agents-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.agents-action {
+  min-height: 34px; padding: 5px 12px; font: inherit; font-size: 14px; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: var(--accent);
+}
+.agents-action:disabled { cursor: default; opacity: .55; }
+.agents-action.chosen { opacity: 1; background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
 .agents-thinking { color: var(--muted); font-style: italic; }
 .agents-img-note { font-size: 12.5px; color: var(--muted); margin-bottom: 2px; }
 .agents-thumbs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 4px; }
@@ -157,6 +174,21 @@
 .agents-approval-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .agents-approval-time { font-size: 12px; color: var(--muted); }
 .agents-approval-desc { font-size: 14px; }
+.agents-question .agents-actions { margin: 2px 0 0; }
+.agents-question.spent { border-color: var(--line); background: var(--pane); }
+.agents-action.recommended:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, transparent); font-weight: 600; }
+.agents-action { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.agents-choice-check { display: inline-flex; align-items: center; gap: 6px; }
+.agents-choice-check input { margin: 0; accent-color: var(--accent); }
+.agents-choice-tag {
+  margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  background: var(--accent); color: var(--accent-ink); vertical-align: 1px;
+}
+.agents-question-text {
+  width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; padding: 8px 10px; font: inherit; font-size: 15px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text);
+}
+.agents-question-answer { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .agents-stop { background: var(--danger); }
 .md-text { white-space: pre-wrap; }
 .md-code {
@@ -213,6 +245,17 @@
 .agents-readonly-text strong { color: var(--text); font-size: 14px; font-weight: 600; }
 .agents-readonly .space-btn { flex-shrink: 0; }
 @media (max-width: 480px) { .agents-readonly { flex-direction: column; align-items: stretch; } .agents-readonly .space-btn { justify-content: center; } }
+/* A failed answer (SpaceView.tsx, runerror.ts): a sentence, the raw error in small, one button. Neutral surface. */
+.agents-run-error {
+  display: flex; flex-direction: column; gap: 6px; width: fit-content; max-width: min(560px, 100%); box-sizing: border-box;
+  margin: 4px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--pane-2);
+}
+.agents-run-error-text { font-size: 14px; color: var(--text); }
+.agents-run-error-hint { font-size: 13px; color: var(--muted); }
+.agents-run-error-detail { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.agents-run-error-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.agents-run-error-actions .space-btn { min-height: 36px; }
+@media (pointer: coarse) { .agents-run-error-actions .space-btn { min-height: 44px; } }
 
 /* Automations: the entry in the list and the page (read-only list of the agents' scheduled tasks). */
 .agents-auto-mark { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; color: var(--sec-agents); background: color-mix(in srgb, var(--sec-agents) 12%, var(--pane)); }
@@ -227,3 +270,28 @@
 .agents-job-failed { color: var(--danger); }
 .agents-job.paused .agents-job-name { color: var(--muted); }
 .agents-job-toggle { flex: none; align-self: center; min-height: 36px; }
+
+/* Several conversations selected (agents 3.6): the rows become checkboxes, the count and "Select all" replace the
+   search row, the actions sit at the bottom of the column (above the home indicator on a phone). */
+.agents-select-bar {
+  display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px 8px 4px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.agents-select-count { flex: 1; min-width: 0; font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agents-select-bar .text-btn { min-height: 40px; white-space: nowrap; }
+.agent-conv.selecting { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.agent-conv.selecting.selected { background: color-mix(in srgb, var(--accent) 11%, var(--pane)); }
+.agent-conv.selecting.unselectable { opacity: 0.5; cursor: default; }
+.agent-conv.selecting:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.agent-check {
+  display: inline-grid; place-items: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid var(--muted); color: var(--accent-ink); align-self: center;
+}
+.agent-check.on { background: var(--accent); border-color: var(--accent); }
+.agents-bulk-bar {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--pane);
+}
+.agents-bulk-gap { flex: 1; }
+.agents-bulk-bar .space-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; white-space: nowrap; }
+@media (pointer: coarse) { .agents-select-bar .text-btn { min-height: 44px; } }

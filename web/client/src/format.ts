@@ -118,31 +118,7 @@ export function initials(name: string): string {
   return s.toUpperCase();
 }
 
-export function hue(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return h % 360;
-}
-
-// Well-separated hues for group senders (green, orange, purple, pink, teal, amber, red, lime). No blue: that
-// is the colour of our own bubbles.
-const SENDER_HUES = [150, 28, 280, 335, 180, 45, 0, 95];
-const huesByList = new WeakMap<object, Map<string, number>>();
-
-/**
- * Colour of a group member's bubbles: the member's place among the chat's participants (sorted by ID, so
- * the same on every device and stable while history loads), which keeps small groups free of repeats.
- * Members missing from a partial list (big groups) fall back to a hash.
- */
-export function senderHue(senderID: string, participants?: { items: { id: string; isSelf?: boolean }[] }): number {
-  let byID = participants ? huesByList.get(participants) : undefined;
-  if (participants && !byID) {
-    const ids = participants.items.filter((p) => !p.isSelf).map((p) => p.id).sort();
-    byID = new Map(ids.map((id, i) => [id, SENDER_HUES[i % SENDER_HUES.length]!]));
-    huesByList.set(participants, byID);
-  }
-  return byID?.get(senderID) ?? SENDER_HUES[hue(senderID) % SENDER_HUES.length]!;
-}
+export { hue, senderHue, senderTone } from './tones';
 
 /** Sender name to display: raw IDs Beeper uses for unknown members become "Member ·1234". */
 export const displaySender = (m: { senderName?: string; senderID?: string }) =>

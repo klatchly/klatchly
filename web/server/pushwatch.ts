@@ -9,7 +9,8 @@ import { membershipOf } from './membership.js';
 import { isRawUserID, senderLabel } from './names.js';
 import { emitChatEvent } from './chatactor.js';
 import { badgeCount, dropUnread, noteChat, reseedUnread } from './badgecount.js';
-import type { SourceEvent } from './connector.js';
+import type { Message, SourceEvent } from './connector.js';
+import { noteThreadEntries } from './threads.js';
 import type { ConnectorModule } from './registry.js';
 import { connectorFor } from './sources.js';
 import { quietNow } from './quiet.js';
@@ -223,6 +224,8 @@ export async function handleEvent(ev: { type?: unknown; entries?: unknown }, sou
     log('pushwatch', 'chat event stream error');
   }
   learn(ev.entries as Msg[]);
+  // Thread replies (threads.ts): their roots' summaries count them at once.
+  noteThreadEntries(ev.entries as Message[]);
   for (const e of ev.entries as Msg[]) {
     let m = e;
     if (!m || !isNotifiable(m)) continue;

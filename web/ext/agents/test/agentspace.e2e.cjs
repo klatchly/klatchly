@@ -59,7 +59,10 @@ const textOf = (t) => (typeof t === 'string' ? t : (t.fr ?? t.en ?? Object.value
     await page.click('[data-testid=open-agents]');
     await page.waitForSelector('[data-testid=agents-home]');
     check(await page.isVisible('[data-testid=agents-pane]'), 'desktop: the list and the agents home side by side');
-    check(await page.isVisible('[data-testid=agents-home-row].active'), '« Vos agents » row active while the home is shown');
+    check(
+      await page.waitForSelector('[data-testid=agents-home-row].active', { timeout: 5000 }).then(() => true, () => false),
+      '« Vos agents » row active while the home is shown',
+    );
     const cards = await page.$$eval('[data-testid=agent-card]', (els) => els.map((e) => ({ name: e.dataset.agent, up: e.dataset.available === '1', text: e.textContent })));
     check(cards.length === agents.length, `one card per agent (${cards.map((c) => c.name).join(', ')})`);
     for (const a of agents) {

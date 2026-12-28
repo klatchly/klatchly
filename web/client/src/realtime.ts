@@ -2,7 +2,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { dropLookups, findMessage, keys, patchMessage, refreshAfterReconnect, refreshConversationSoon, refreshListsSoon, refreshMessageSoon, refreshNewest, removeChat, upsertChat, upsertMessages } from './cache';
 import { outgoing } from './pending';
 import { ReconnectBackoff, RESUME_REFRESH_MS } from './refreshpolicy';
-import type { Chat, Message } from './types';
+import type { Chat, Message, ThreadPage } from './types';
+import { mergeThread } from './threads';
 
 type Status = 'connecting' | 'open' | 'closed';
 type Event = { type: string; chatID?: string; ids?: string[]; entries?: Record<string, unknown>[]; messageID?: string; delivered?: Record<string, string> };
@@ -206,7 +207,8 @@ export class Realtime {
         for (const [chatID, list] of byChat) {
           this.reactionEvents(chatID, list);
           upsertMessages(this.qc, chatID, list);
-          for (const m of list) if (m.isSender) outgoing.reconcile(chatID, m);
+          this.threadEvents(chatID, list);
+          outgoing.reconcile(chatID, list);
           this.onActivity(chatID, list);
         }
         return;
@@ -254,6 +256,21 @@ export class Realtime {
   private lastReactionRemoval = -Infinity;
   private deletedAt: number[] = [];
   private deletedTimer: number | undefined;
+  /**
+   * Thread replies (threads.ts): an open thread takes them at once; their root is read again for its summary (the
+   * server counts the reply as it goes by).
+   */
+  private threadEvents(chatID: string, list: Message[]): void {
+    const roots = new Set<string>();
+    for (const m of list) if (typeof m.threadRootID === 'string' && m.threadRootID !== m.id && m.type !== 'REACTION') roots.add(m.threadRootID);
+    for (const root of roots) {
+      this.qc.setQueryData<ThreadPage>(keys.thread(chatID, root), (old) => mergeThread(old, list));
+      if (findMessage(this.qc, chatID, root)) refreshMessageSoon(this.qc, chatID, root, 800);
+    }
+    // A root changed (an edit, a reaction): the open thread shows it too.
+    for (const m of list) if (!m.threadRootID) this.qc.setQueryData<ThreadPage>(keys.thread(chatID, m.id), (old) => mergeThread(old, [m]));
+  }
+
   /**
    * Reaction events (type REACTION, hidden) point to their target through linkedMessageID. An added
    * reaction is followed by the updated target; a removed one is not (the event comes back without its

@@ -7,6 +7,8 @@ import { secureHeaders } from 'hono/secure-headers';
 import { config, siteOf } from './config.js';
 import { clientIp, sessions, setSessionCookie, type Env } from './context.js';
 import { oidcRoutes, oidcSessionRoutes } from './oidc.js';
+import { pairRoutes, pairSettingsRoutes } from './pairing.js';
+import { APP_STEP_UP_PAGE, appStepUpRoutes, appStepUpSessionRoutes } from './appstepup.js';
 import { signinSettingsRoutes } from './signin.js';
 import { requireStepUp } from './stepup.js';
 import { authRoutes, readSessionCookie } from './webauthn.js';
@@ -262,6 +264,13 @@ export function createApp(registry = new Registry([])) {
   // The OIDC provider (oidc.ts; 404 unless KLATCHLY_OIDC_ISSUER is set): its return is a cross-site GET, without the
   // Strict session cookie, so before the session check (the flow it belongs to says which browser and session).
   app.route('/api', oidcRoutes);
+  // A mobile app trading its one-time pairing code for a session (pairing.ts): no session yet, the origin checked above.
+  // A paired app's step-up, the page's half (appstepup.ts): a browser sheet with no session, bound to a ticket. Both
+  // only with KLATCHLY_MOBILE_APP (config.ts mobileApp), like their session halves below.
+  if (cfg.mobileApp) {
+    app.route('/api', pairRoutes);
+    app.route('/api', appStepUpRoutes);
+  }
 
   // Everything below requires a session. Unauthenticated callers are redirected, never 401/403.
   app.use('/api/*', async (c, next) => {
@@ -270,6 +279,10 @@ export function createApp(registry = new Registry([])) {
   });
   app.route('/api', signinSettingsRoutes);
   app.route('/api', oidcSessionRoutes);
+  if (cfg.mobileApp) {
+    app.route('/api', pairSettingsRoutes);
+    app.route('/api', appStepUpSessionRoutes);
+  }
   app.get('/api/media', serveMedia);
   app.get(`/api/media/${MEDIA_FILE}`, serveMedia);
   // Bubble-sized WebP copies (server/thumbs.ts): connectors' media, by the same validated parameters.
@@ -331,7 +344,8 @@ export function createApp(registry = new Registry([])) {
         headers: { 'Content-Type': f.type, 'Content-Length': String(f.size), 'Cache-Control': priv ? PRIVATE_ASSET_CACHE : staticCache(path) },
       });
     }
-    if (path === '/' || path === '/index.html' || path === '/enroll') return spa(c);
+    // The step-up page of a paired app (appstepup.ts): in a browser sheet with no session, the boot entry alone.
+    if (path === '/' || path === '/index.html' || path === '/enroll' || (cfg.mobileApp && path === APP_STEP_UP_PAGE)) return spa(c);
     // The spaces' notification targets for the service worker, imported before push-sw.js (no session: the
     // worker installs from the sign-in page too).
     if (path === '/push-links.js') {

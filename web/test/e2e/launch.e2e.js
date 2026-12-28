@@ -28,14 +28,15 @@ const SETTINGS_JS = /\/assets\/Settings-[^/]+\.js(\?.*)?$/;
 // 0.14.21: "forward", "gallery", "files", "FileIcon", small modules the conversation shares with its media page and
 // the forward picker; 0.15.1/0.15.2: the augmentations' slot chunks, fetched with the conversation's once the server
 // has said which packages are on: chunks named after a module of a listed package's client/, e.g. writing's
-// "Writing", the agents' "AgentInChat" and "strings"; "dismiss", the core's, with them).
+// "Writing", the agents' "AgentInChat" and "strings"; "dismiss", the core's, with them; "prefs", the account's
+// settings the composer reads, a chunk of its own since Settings shares it).
 const WEB = join(__dirname, '../..');
 const BUILT = [...readFileSync(join(WEB, 'build-test/ext/packages.server.js'), 'utf8').matchAll(/from '\.\/([a-z][a-z0-9-]*)\/server\/index\.js'/g)].map((m) => m[1]);
 const PKG_CHUNKS = BUILT.flatMap((id) => {
   const dir = join(WEB, 'ext', id, 'client');
   return existsSync(dir) ? readdirSync(dir).filter((f) => /\.tsx?$/.test(f)).map((f) => f.replace(/\.tsx?$/, '')) : [];
 });
-const AFTER_LIST = new RegExp(`^(${['Conversation', 'Composer', 'save', 'forward', 'gallery', 'files', 'FileIcon', 'dismiss', ...PKG_CHUNKS].join('|')})-`);
+const AFTER_LIST = new RegExp(`^(${['Conversation', 'Composer', 'save', 'forward', 'gallery', 'files', 'FileIcon', 'dismiss', 'prefs', ...PKG_CHUNKS].join('|')})-`);
 // Core chunks the packages' slot chunks import (sdk withStepUp), preloaded with them after the list.
 const SLOT_DEPS = /^(StepUp|Auth)-/;
 // The core's lazy screens (a package's space: checked on opening it).

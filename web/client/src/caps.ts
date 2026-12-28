@@ -17,6 +17,8 @@ const ageSeconds = (m: Message) => (Date.now() - new Date(m.timestamp).getTime()
 
 export function canReply(chat: Chat | undefined): boolean {
   if (!chat || chat.isReadOnly) return false;
+  // A chat with threads (Slack): replying is replying in a thread.
+  if (chat.threads) return true;
   const c = caps(chat);
   return !c || level(c.reply);
 }

@@ -141,8 +141,9 @@ export async function translate(text: string, target: Lang, ctx?: Conversation):
 }
 
 // Translations shown under messages, kept here (data/translations.json) so they survive a reload and show on
-// every device; ✕ forgets one. At most MAX_SHOWN, the oldest dropped.
-type Shown = { target: Lang; text: string; at: number };
+// every device; ✕ (or turning the bubble back to the original) forgets one. At most MAX_SHOWN, the oldest dropped. A
+// picture's translation keeps the picture's index (`image`): it shows under the picture, a text's on the bubble's back.
+type Shown = { target: Lang; text: string; at: number; image?: number };
 const MAX_SHOWN = 5000;
 let shown: Map<string, Shown> | undefined;
 const shownFile = () => dataPath('translations.json');
@@ -177,11 +178,11 @@ function saveShown(): void {
   }, 500);
 }
 
-export function rememberTranslation(chatID: string, messageID: string, target: Lang, text: string): void {
+export function rememberTranslation(chatID: string, messageID: string, target: Lang, text: string, image?: number): void {
   const m = shownMap();
   const k = shownKey(chatID, messageID);
   m.delete(k);
-  m.set(k, { target, text, at: Date.now() });
+  m.set(k, { target, text, at: Date.now(), ...(image !== undefined ? { image } : {}) });
   while (m.size > MAX_SHOWN) m.delete(m.keys().next().value!);
   saveShown();
 }
@@ -192,10 +193,12 @@ export function forgetTranslation(chatID: string, messageID: string): boolean {
   return ok;
 }
 
-export function translationsFor(chatID: string): Record<string, { target: Lang; text: string }> {
-  const out: Record<string, { target: Lang; text: string }> = {};
+export function translationsFor(chatID: string): Record<string, { target: Lang; text: string; image?: number }> {
+  const out: Record<string, { target: Lang; text: string; image?: number }> = {};
   const prefix = `${chatID}\n`;
-  for (const [k, v] of shownMap()) if (k.startsWith(prefix)) out[k.slice(prefix.length)] = { target: v.target, text: v.text };
+  for (const [k, v] of shownMap()) {
+    if (k.startsWith(prefix)) out[k.slice(prefix.length)] = { target: v.target, text: v.text, ...(Number.isInteger(v.image) ? { image: v.image } : {}) };
+  }
   return out;
 }
 
@@ -330,7 +333,7 @@ async function translateImageRequest(c: Context<Env>, reader: ChatReader, chatID
     const r = await translateImage(img, caption, target, prefsFor(chatID).address);
     log('translate', 'image', { target, bytes: img.data.length, cached: r.cached, ms: Date.now() - t0 });
     if (r.text === NO_TEXT) return c.json({ error: 'no_text' }, 422);
-    rememberTranslation(chatID, messageID, target, r.text);
+    rememberTranslation(chatID, messageID, target, r.text, index);
     return c.json({ text: r.text, target });
   } catch (e) {
     log('translate', 'image error', { target, bytes: img.data.length, ms: Date.now() - t0, error: e instanceof Error ? e.message : 'unknown' });

@@ -28,7 +28,7 @@ export const writingApi = {
     request<{ ok: true }>('POST', '/assist/note', { chatID, sent, original, lang }),
   removeAssistNote: (chatID: string, sent: string) => request<{ ok: true }>('POST', '/assist/note', { chatID, sent, remove: true }),
   translations: (chatID: string) =>
-    request<{ items: Record<string, { target: Lang; text: string }> }>('GET', `/translations${qs({ chatID })}`),
+    request<{ items: Record<string, { target: Lang; text: string; image?: number }> }>('GET', `/translations${qs({ chatID })}`),
   hideTranslation: (chatID: string, messageID: string) => request<{ ok: true }>('POST', '/translations/hide', { chatID, messageID }),
   translate: (chatID: string, messageID: string, target: Lang) =>
     request<{ text: string; target: string }>('POST', '/translate', { chatID, messageID, target }),

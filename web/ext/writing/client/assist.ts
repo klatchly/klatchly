@@ -105,6 +105,8 @@ export function useLoadedLangPrefs(): LangPrefs | undefined {
   return p;
 }
 export const useLangPrefs = (): LangPrefs => useLoadedLangPrefs() ?? DEFAULT_LANG_PREFS;
+/** Outside React (a gesture): the lists as known, else asked once (the defaults if the server does not answer). */
+export const currentLangPrefs = (): Promise<LangPrefs> => (langs ? Promise.resolve(langs) : loadLangPrefs().catch(() => DEFAULT_LANG_PREFS));
 
 /** Saves the lists given: shown at once, the server's answer kept only if no newer change was made since. */
 export async function saveLangPrefs(p: Partial<LangPrefs>): Promise<LangPrefs> {

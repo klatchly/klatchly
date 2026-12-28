@@ -28,6 +28,7 @@ writeFileSync(join(dir, 'key'), 'offline-key-0123456789\n');
 Object.assign(process.env, {
   KLATCHLY_ORIGIN: process.env.R_ORIGIN ?? 'http://localhost:3095',
   KLATCHLY_RP_ID: process.env.R_RP ?? 'localhost',
+  KLATCHLY_MOBILE_APP: '1',
   KLATCHLY_TOKEN_FILE: join(dir, 'token'),
   KLATCHLY_DATA_DIR: dir,
   KLATCHLY_PUBLIC_DIR: join(root, 'dist/public'),

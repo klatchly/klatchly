@@ -46,7 +46,47 @@ export interface Message {
   isHidden?: boolean;
   editedTimestamp?: string;
   attachments?: Attachment[] | null;
+  /**
+   * A reply in a thread (2.20.0): the id of the thread's first message (its root), in the same chat. Set by the
+   * connector of a chat with threads (Chat.threads); clients take it out of the chat's main timeline unless
+   * `alsoInChannel`. The core adds `threadSummary` to the roots.
+   */
+  threadRootID?: string;
+  /** A thread reply also posted in the chat's main timeline (Slack's "Also send to channel"), when the source tells. (2.20.0) */
+  alsoInChannel?: boolean;
+  /** On a thread's root: the replies the server knows (added by the core, never by a connector). (2.20.0) */
+  threadSummary?: ThreadSummary;
   [k: string]: unknown;
+}
+
+/** What a thread's root shows of its replies (Message.threadSummary, 2.20.0). */
+export interface ThreadSummary {
+  /** Replies known (at least 1). */
+  count: number;
+  /** When the latest one was sent (ISO). */
+  lastReplyAt?: string;
+  /** Who replied, the latest first, at most 5. */
+  participants: { id: string; name?: string; isSelf?: boolean }[];
+  /** Of them, those still unread, when the source tells (Message.isUnread). */
+  unread?: number;
+}
+
+/** A thread: its root and replies, oldest first (GET /api/chats/:id/threads/:rootID/messages, 2.20.0). */
+export interface ThreadPage {
+  root: Message;
+  items: Message[];
+  /** false: only part of the chat's history was read, older replies may be missing. */
+  complete: boolean;
+}
+
+/**
+ * A connector's threads (ConnectorShape.threads, 2.20.0). Its messages carry `threadRootID`, its chats that have
+ * threads `threads: true`, and its `send` takes `Outgoing.threadRootID` (the core refuses it, 409 unsupported, to a
+ * connector without this). `replies`: its own way to read a thread; absent, the core reads the chat's pages back from
+ * the newest until the root (bounded) and keeps the replies.
+ */
+export interface ThreadSupport {
+  replies?(chatID: string, rootID: string): Promise<ThreadPage>;
 }
 
 export interface Chat {
@@ -65,6 +105,8 @@ export interface Chat {
   participants?: { items?: Participant[]; hasMore?: boolean; total?: number };
   /** What the network allows in this chat (attachments, text length, reactions…), as the client reads it. */
   capabilities?: Record<string, unknown> | null;
+  /** The chat has threads (2.20.0): its replies carry Message.threadRootID, a send may carry Outgoing.threadRootID. */
+  threads?: boolean;
   [k: string]: unknown;
 }
 
@@ -139,6 +181,8 @@ export interface Outgoing {
   text?: string;
   replyToMessageID?: string;
   attachment?: OutgoingAttachment;
+  /** A reply in this thread (its root's id), for a connector with `threads` (2.20.0). */
+  threadRootID?: string;
 }
 
 export type ChatFlag = 'isPinned' | 'isMuted' | 'isLowPriority';
@@ -617,6 +661,8 @@ export interface ConnectorShape {
   };
   /** A live feed per browser socket (see LiveSession); without it, its browser frames go through feed.toBrowsers. */
   openLive?(sink: LiveSink): LiveSession;
+  /** Threads in its chats (ThreadSupport, 2.20.0). Absent: none (a send with threadRootID is refused). */
+  threads?: ThreadSupport;
   /**
    * Paths of its own routes that relay media (/api/<id>/<name>, and /api/<id>/<name>/<file>): they set the media
    * headers themselves (sdk mediaSecurityHeaders), so the core leaves its page headers off them, as off /api/media.

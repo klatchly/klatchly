@@ -4,6 +4,7 @@ import { api, type MediaPage, type MediaTab } from './endpoints';
 import type { Chat, Message, Page } from './types';
 import { chatPlace, findIn, patchIn, placeChat } from './chatplace';
 import { keepDelivered } from './receipts';
+import { keepThread } from './threads';
 import { chatConnector, lowPriorityShown } from './connectors';
 import { keepUnavailable } from './newest';
 import * as refresh from './refresh';
@@ -32,6 +33,8 @@ export const keys = {
   chat: (id: string) => ['chat', id] as const,
   messages: messagesKey,
   chatMedia: (id: string, tab: MediaTab) => ['chat-media', id, tab] as const,
+  /** A thread of a chat (ThreadPanel): its root and replies. */
+  thread: (id: string, rootID: string) => ['thread', id, rootID] as const,
 };
 
 /** A conversation's message pages (newest first), shared by the conversation view and prefetching. */
@@ -204,7 +207,8 @@ export function upsertMessages(qc: QueryClient, chatID: string, msgs: Message[])
         // cleared upstream (last reaction removed, sendStatus dropped once delivered, ...). Except the
         // delivered ticks the server infers for Beeper networks: upstream copies never carry them, and
         // delivery does not go back (a source that carries them whole moves its positions itself).
-        return { ...p, items: p.items.map((x) => (x.id === m.id ? keepDelivered(x, m) : x)) };
+        // The same for a thread's fields the server adds when it serves a message (threads.ts keepThread).
+        return { ...p, items: p.items.map((x) => (x.id === m.id ? keepThread(x, keepDelivered(x, m)) : x)) };
       });
       if (replaced || !pages[0]) continue;
       const items = [...pages[0].items];

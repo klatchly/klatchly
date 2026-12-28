@@ -18,6 +18,15 @@ const messages = {
   retry: 'Retry',
   // Offline right after an update, before the new version's code could be fetched (boot.tsx).
   updatePending: 'The app was updated. Connect to the internet once to finish the update.',
+  // A paired app's step-up (Auth.tsx AppStepUp): a page in the app's browser sheet.
+  appStepUpFor: (device: string) => `Confirm with your passkey that it is you, to allow sensitive changes from “${device}” for 5 minutes.`,
+  appStepUpAsked: (seconds: number, ip: string) => `Asked ${seconds} s ago from ${ip}.`,
+  appStepUpOtherNetwork: 'This request comes from another network than this page. If you did not just ask from your app yourself, cancel.',
+  appStepUpConfirm: 'Confirm with a passkey',
+  appStepUpCancel: 'Cancel',
+  appStepUpFailed: 'Not confirmed. Try again.',
+  appStepUpExpired: 'This request has expired or was already used. Go back to the app and try again.',
+  appStepUpDone: 'Confirmed. Back to the app…',
 };
 
 export type BootMessages = Widen<typeof messages>;

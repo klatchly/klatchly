@@ -28,8 +28,8 @@ const deviceRoutes = () =>
     })
     .post('/v1/echo', async (c) => c.json({ got: (await c.req.text()).length }));
 
-function build(over: Partial<ServerPackage> = {}) {
-  const fake = fakeSource();
+function build(over: Partial<ServerPackage> = {}, source: Parameters<typeof fakeSource>[0] = {}) {
+  const fake = fakeSource(source);
   const holder: { sender?: import('../server/chatsender.js').ChatSender } = {};
   const pkg = definePackage({
     id: 'dev',
@@ -145,6 +145,48 @@ test('sender: the composer path through the chat connector, bound to its package
   await registry.setEnabled('dev', false);
   assert.equal(sender.canSend('c1'), false);
   await assert.rejects(sender.send('c1', 'late'), (e: unknown) => e instanceof ConnectorError && e.status === 404);
+  await registry.stop();
+});
+
+test('sender: edit and delete (2.21) through the chat connector, its refusals as ConnectorErrors, nothing once off', async () => {
+  const done: string[] = [];
+  const { registry, holder } = build({}, {
+    edit: async (chatID, messageID, text) => {
+      if (messageID === 'theirs') throw new ConnectorError(409, 'forbidden_message');
+      if (messageID === 'old') throw Object.assign(new Error('upstream said no'), { status: 400 });
+      done.push(`edit ${chatID} ${messageID} ${text}`);
+    },
+    deleteMessage: async (chatID, messageID, forEveryone) => {
+      done.push(`delete ${chatID} ${messageID} ${forEveryone}`);
+    },
+    failure: (e) => ((e as { status?: number }).status === 400 ? { status: 422, code: 'too_old' } : undefined),
+  });
+  await registry.start();
+  const sender = holder.sender!;
+  await sender.edit('c1', 'm1', 'fixed');
+  await sender.deleteMessage('c1', 'm2');
+  // Deleted for everyone, as the composer's menu does.
+  assert.deepEqual(done, ['edit c1 m1 fixed', 'delete c1 m2 true']);
+  const code = (status: number, c: string) => (e: unknown) => e instanceof ConnectorError && e.status === status && e.code === c;
+  await assert.rejects(sender.edit('c1', 'theirs', 'x'), code(409, 'forbidden_message'));
+  // A source's own failure: as its connector maps it, always a ConnectorError for the package.
+  await assert.rejects(sender.edit('c1', 'old', 'x'), code(422, 'too_old'));
+  for (const [id, mid, text] of [['bad id', 'm1', 'x'], ['c1', 'bad id', 'x'], ['c1', 'm1', '   '], ['c1', 'm1', 'x'.repeat(20_001)]] as const) {
+    await assert.rejects(sender.edit(id, mid, text), code(400, 'bad_request'));
+  }
+  await assert.rejects(sender.deleteMessage('c1', ''), code(400, 'bad_request'));
+  await registry.setEnabled('dev', false);
+  await assert.rejects(sender.edit('c1', 'm1', 'late'), code(404, 'not_found'));
+  await assert.rejects(sender.deleteMessage('c1', 'm1'), code(404, 'not_found'));
+  await registry.stop();
+});
+
+test('sender: a connector with no edit or delete answers unsupported', async () => {
+  const { registry, holder } = build();
+  await registry.start();
+  const unsupported = (e: unknown) => e instanceof ConnectorError && e.status === 409 && e.code === 'unsupported';
+  await assert.rejects(holder.sender!.edit('c1', 'm1', 'x'), unsupported);
+  await assert.rejects(holder.sender!.deleteMessage('c1', 'm1'), unsupported);
   await registry.stop();
 });
 

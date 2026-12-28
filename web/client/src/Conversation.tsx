@@ -10,7 +10,7 @@ import { useToast } from './conn';
 import { api, attachmentUrl, mediaUrl, upload, type MediaTab, type SendBody } from './endpoints';
 import { canSendVoice, type Recorded } from './recorder';
 import { Composer, useTray, type TrayItem } from './Composer';
-import { chatMediaQuery, findChat, findMessage, keys, messagesQuery, patchMessage, reactionOps, refreshMessageSoon, upsertMessages } from './cache';
+import { chatMediaQuery, findChat, findMessage, keys, messagesQuery, patchMessage, reactionOps, refreshMessageSoon, upsertMessages, type Pages } from './cache';
 import { forwardJobOf, startForward, useForward } from './forward';
 import { canAttach, canDelete, canEdit, canMention, canReply, chatNetwork } from './caps';
 import { ConvContext, type Conv, type MenuMode } from './convctx';
@@ -30,12 +30,16 @@ import type { LightboxItem } from './Lightbox';
 import { Lazy, lazyChunk } from './lazy';
 import { galleryOf } from './gallery';
 import { outgoing, useOutgoing, type Outgoing } from './pending';
+import { isStoredCopy, ownSince, SKEW_MS } from './outbox';
+import { memberCount } from './members';
 import { markChatRead } from './read';
 import { DiscreetMark, MarkReadButton, ReplyHint } from './reading';
 import { firstUnreadIndex, oldestIncoming, openAtDivider, previewRange } from './unread';
 import { prependedRows } from './rowshift';
 import { t as tr, useT } from './i18n';
 import type { Chat, Message } from './types';
+import { hasThreads, inThreadOnly, threadOf } from './threads';
+import { ThreadPanel } from './ThreadPanel';
 import type { MediaTarget } from './attach';
 import { SaveDock } from './SaveDock';
 
@@ -229,7 +233,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
 
   // Rows only read the chat's type, capabilities and read-only flag: keep the same object while those
   // are unchanged (a new preview or unread count must not re-render every message).
-  const chatSig = chat ? JSON.stringify([chat.type, chat.isReadOnly, chat.capabilities ?? null, chat.network]) : '';
+  const chatSig = chat ? JSON.stringify([chat.type, chat.isReadOnly, chat.capabilities ?? null, chat.network, !!chat.threads]) : '';
   const stableChat = useRef<{ sig: string; chat?: Chat }>({ sig: '' });
   if (stableChat.current.sig !== chatSig) stableChat.current = { sig: chatSig, chat };
   const rowChat = stableChat.current.chat;
@@ -333,8 +337,14 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
   const shownList = (allPages ?? []).slice(0, shownPages);
   if (shownList.length !== shownRef.current.length || shownList.some((p, i) => p !== shownRef.current[i])) shownRef.current = shownList;
   const shown = shownRef.current;
+  // Every merge of stored messages (a page loaded, the newest page read again after a reconnect, a message looked up,
+  // a live event): the messages being sent whose stored copy is there go away, before the frame shows both.
+  useLayoutEffect(() => {
+    if (allPages) outgoing.reconcile(chatID, allPages.flatMap((p) => p.items));
+  }, [allPages, chatID]);
 
-  // One entry per message (oldest first), then the messages being sent.
+  // One entry per message (oldest first), then the messages being sent. In a chat with threads, a thread's replies
+  // are in its thread only (threads.ts): their root carries a summary that opens it.
   const flat = useMemo(() => {
     const pages = shown;
     const seen = new Set<string>();
@@ -343,14 +353,14 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
       const items = pages[p]!.items;
       for (let i = items.length - 1; i >= 0; i--) {
         const m = items[i]!;
-        if (!visible(m) || seen.has(m.id)) continue;
+        if (!visible(m) || seen.has(m.id) || inThreadOnly(rowChat, m)) continue;
         seen.add(m.id);
         flat.push(rowFor(m));
       }
     }
     for (const o of pending) flat.push(outRowFor(o));
     return flat;
-  }, [shown, pending]);
+  }, [shown, pending, rowChat]);
 
   // A page can hold nothing to show (20 reaction events in a row): load older pages until there is enough
   // to fill the screen, before mounting the list (Virtuoso mounted empty never asks for more).
@@ -421,6 +431,8 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
 
   const virtuoso = useRef<VirtuosoHandle>(null);
   const isGroup = chat?.type === 'group';
+  // Shown only when known: a connector may list only some members (members.ts).
+  const members = isGroup ? memberCount(chat?.participants) : undefined;
 
   // Item heights are only known after render (images, long texts): stay pinned to the bottom while
   // content grows. Only a scroll *up* (the user reading history) unpins; reaching the bottom pins again.
@@ -784,6 +796,10 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
     return () => cancelAnimationFrame(raf);
   }, [loaded, placed, hasRows]);
 
+  // The chat's stored messages in the cache, and ours of the last moments (never the copy of a message sent now).
+  const storedNow = useCallback(() => qc.getQueryData<Pages<Message>>(keys.messages(chatID))?.pages.flatMap((p) => p.items) ?? [], [qc, chatID]);
+  const ownBefore = useCallback(() => ownSince(storedNow(), Date.now() - SKEW_MS), [storedNow]);
+
   // One API call per message, in order. Attachments go first; the text rides along as a caption when the
   // network supports it for a single attachment, otherwise it follows as its own message.
   const sendOne = useCallback(
@@ -792,6 +808,8 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         .send(chatID, body)
         .then(async (r) => {
           outgoing.update(o.localId, { pendingID: r.pendingMessageID });
+          // Its copy may be here already, under that ID (Zalo gives the stored ID as the pending one).
+          outgoing.reconcile(chatID, storedNow());
           // The echo often arrives before this response and carries the final ID, not the pending one;
           // the API resolves the pending ID to the stored message, so look it up until it shows.
           for (const ms of [700, 2000, 5000, 12_000]) {
@@ -799,9 +817,10 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
             if (!outgoing.has(o.localId)) return;
             try {
               const m = await api.message(chatID, r.pendingMessageID);
-              if (m?.id && m.id !== r.pendingMessageID) {
+              // Some connectors give the stored ID as the pending one (Zalo): the same ID, no longer being sent.
+              if (m && isStoredCopy(m, r.pendingMessageID)) {
                 upsertMessages(qc, chatID, [m]);
-                outgoing.remove(o.localId);
+                outgoing.settle(o.localId, m.id);
                 return;
               }
             } catch {
@@ -810,10 +829,11 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
           }
           if (!outgoing.has(o.localId)) return;
           await qc.invalidateQueries({ queryKey: keys.messages(chatID) });
+          outgoing.reconcile(chatID, storedNow());
           if (outgoing.has(o.localId)) outgoing.update(o.localId, { status: 'unknown' });
         })
         .catch(() => outgoing.update(o.localId, { status: 'failed' })),
-    [chatID, qc],
+    [chatID, qc, storedNow],
   );
 
   const bodies = useRef(new Map<string, SendBody>());
@@ -828,10 +848,12 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
       pinBottom();
       const caption = atts.length === 1 && atts[0]!.caption && !!text;
       const queue: { o: Outgoing; body: SendBody }[] = [];
+      const before = ownBefore();
       for (const a of atts) {
         const r = a.result!;
         const withText = caption ? sendText : '';
         const o = outgoing.add(chatID, caption ? text : '', {
+          before,
           attachment: { name: r.fileName ?? a.file.name, mime: r.mimeType ?? a.file.type, size: a.file.size, previewURL: a.previewURL },
         });
         const attachment: SendBody['attachment'] = { uploadID: r.uploadID };
@@ -839,7 +861,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         queue.push({ o, body: { ...(withText ? { text: withText } : {}), attachment } });
       }
       if (text && !caption) {
-        const o = outgoing.add(chatID, text);
+        const o = outgoing.add(chatID, text, { before });
         queue.push({ o, body: { text: sendText } });
       }
       if (reply && queue[0]) {
@@ -851,7 +873,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         await sendOne(o, body);
       }
     },
-    [chatID, sendOne, replyTo, pinBottom],
+    [chatID, sendOne, replyTo, pinBottom, ownBefore],
   );
 
   // Voice message: upload the recording, then send it as a voice note (or audio, per network).
@@ -879,11 +901,11 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
       const reply = replyTo?.id;
       setReplyTo(null);
       pinBottom();
-      const o = outgoing.add(chatID, '', { attachment: { name: r.file.name, mime: r.file.type, size: r.file.size, voice: r.duration }, ...(reply ? { replyTo: reply } : {}) });
+      const o = outgoing.add(chatID, '', { before: ownBefore(), attachment: { name: r.file.name, mime: r.file.type, size: r.file.size, voice: r.duration }, ...(reply ? { replyTo: reply } : {}) });
       voiceJobs.current.set(o.localId, r);
       void sendVoiceAs(o, r, reply);
     },
-    [chatID, replyTo, sendVoiceAs, pinBottom],
+    [chatID, replyTo, sendVoiceAs, pinBottom, ownBefore],
   );
 
   const retry = useCallback(
@@ -1063,9 +1085,17 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
     void jumpTo(id);
   }, [sub, loaded, jumpTo]);
 
+  // The thread open in the thread panel (its root's id), in a chat with threads.
+  const [thread, setThread] = useState<string | null>(null);
+  useEffect(() => setThread(null), [chatID]);
+  const openThread = useCallback((rootID: string) => setThread(rootID), []);
+  const closeThread = useCallback(() => setThread(null), []);
+
   const reply = useCallback(
     (m: Message) => {
       if (!canReply(rowChat)) return;
+      // A chat with threads (Slack) has no plain replies: a reply goes in the message's thread.
+      if (hasThreads(rowChat)) return setThread(threadOf(m));
       setReplyTo(m);
     },
     [rowChat],
@@ -1108,6 +1138,22 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
   const saveEdit = useCallback(
     (m: Message, text: string) => {
       endEdit();
+      // A connector with its own way to save an edit (ConnectorUI.messageEdit, 2.15.0): it does the rest.
+      const own = connectorUIs.find((k) => k.owns?.(chatID))?.messageEdit;
+      if (own) {
+        const refresh = () => void qc.invalidateQueries({ queryKey: keys.messages(chatID) });
+        own.save({
+          chatID,
+          message: m,
+          text,
+          submit: () => api.edit(chatID, m.id, text).then(() => undefined),
+          patch: (change) => patchMessage(qc, chatID, m.id, (x) => ({ ...x, ...change })),
+          refresh: (delayMs) => (delayMs ? void window.setTimeout(refresh, delayMs) : refresh()),
+          fill: fillField,
+          notify: flash,
+        });
+        return;
+      }
       const before = m.text;
       patchMessage(qc, chatID, m.id, (x) => ({ ...x, text, editedTimestamp: new Date().toISOString() }));
       api.edit(chatID, m.id, text).catch(() => {
@@ -1116,7 +1162,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         flash(tr().conv.editFailed);
       });
     },
-    [chatID, qc, endEdit],
+    [chatID, qc, endEdit, connectorUIs, fillField],
   );
   const doDelete = useCallback(
     (m: Message, forEveryone: boolean) => {
@@ -1291,8 +1337,9 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
       remove: (m: Message) => setConfirm(m),
       openMedia,
       openFile,
+      ...(hasThreads(rowChat) ? { openThread } : {}),
     }),
-    [chatID, rowChat, selfIDs, names, selfName, highlight, augmentations, reply, toggleReaction, nameOf, needNames, jumpTo, editing, startEdit, saveEdit, cancelEdit, openMedia, openFile],
+    [chatID, rowChat, selfIDs, names, selfName, highlight, augmentations, reply, toggleReaction, nameOf, needNames, jumpTo, editing, startEdit, saveEdit, cancelEdit, openMedia, openFile, openThread],
   );
 
   return (
@@ -1307,7 +1354,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
         </button>
         {/* The chat's details: its "Media, links and files" page. */}
         <button type="button" className="conv-info" data-testid="conv-info" aria-label={`${chat?.title ?? ''} · ${t.gallery.open}`} title={t.gallery.open} onPointerDown={ChatMedia.preload} onClick={openMediaPage}>
-          {chat && <Avatar chat={chat} size={36} />}
+          {chat && <Avatar chat={chat} size={36} badge={false} />}
           <span className="conv-title">
             <span className="conv-name" data-testid="conv-name">{chat?.title ?? '…'}</span>
             {chat && (
@@ -1315,7 +1362,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
                 <NetworkBadge network={chat.network} size={12} />
                 <span>{networkName(chat.network)}</span>
                 <DiscreetMark chat={chat} />
-                {isGroup && chat.participants?.total ? <span title={t.conv.members(chat.participants.total)}>· {chat.participants.total}</span> : null}
+                {members ? <span title={t.conv.members(members)}>· {members}</span> : null}
               </span>
             )}
           </span>
@@ -1503,6 +1550,7 @@ export function Conversation({ chatID, focus, compose, sub }: { chatID: string; 
           <ChatMedia chat={chat} chatID={chatID} tab={sub} onTab={setMediaTab} onClose={closeMediaPage} onOpenMedia={openGalleryMedia} onOpenFile={openFile} />
         </Lazy>
       )}
+      {thread && hasThreads(chat) && <ThreadPanel key={thread} chat={chat} chatID={chatID} rootID={thread} onClose={closeThread} />}
       {(fw.job || fw.outcome) && (
         <Lazy failed={null}>
           <ForwardHost />

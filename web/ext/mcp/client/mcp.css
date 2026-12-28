@@ -1,0 +1,71 @@
+/* Settings → Agents (MCP) and the consent page (Mcp.tsx): the core's Settings rows and space cards, with fields,
+   checkboxes and a chat picker of their own. Colours from the core's tokens (light and dark); 44 px targets on touch. */
+.mcp-page { margin: 0; }
+.mcp-para { margin: 0 2px 10px; }
+.mcp-empty { margin: 0; padding: 12px 0; }
+.mcp-meta { margin: 0; overflow-wrap: anywhere; }
+.mcp-small { font-size: 12.5px; color: var(--muted); }
+.mcp-note { margin-top: 12px; }
+.mcp-copy { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
+.mcp-code {
+  flex: 1 1 260px; min-width: 0; padding: 7px 10px; border-radius: 8px; background: var(--pane-2); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; user-select: all;
+}
+.mcp-pre {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: var(--pane-2); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.mcp-made { margin: 10px 0; }
+.mcp-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 4px 0 8px; }
+.mcp-form .mcp-field { flex: 1 1 180px; }
+.mcp-field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; min-width: 0; }
+.mcp-form .mcp-field { margin: 0; }
+.mcp-inline { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcp-label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.mcp-input {
+  width: 100%; min-height: 38px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--pane); color: var(--text); font: inherit; font-size: 15px;
+}
+.mcp-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.mcp-input[aria-invalid='true'] { border-color: var(--danger); }
+.mcp-select { width: auto; max-width: 200px; min-height: 34px; padding: 4px 8px; font-size: 14px; }
+.mcp-days { width: 7em; }
+.mcp-editor { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.mcp-fieldset { margin: 4px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.mcp-fieldset:disabled { opacity: 0.5; }
+.mcp-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 4px 0; }
+.mcp-checks > .mcp-small { flex-basis: 100%; }
+.mcp-check { display: inline-flex; gap: 8px; align-items: center; min-height: 32px; font-size: 14.5px; cursor: pointer; }
+.mcp-check input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.mcp-picker { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.mcp-picked, .mcp-found { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.mcp-picked > li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 2px 0 2px 10px; border-radius: 8px; background: var(--pane-2); }
+.mcp-picked-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.mcp-found-btn {
+  display: flex; width: 100%; gap: 8px; align-items: center; justify-content: space-between; min-height: 38px; padding: 6px 10px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+@media (hover: hover) { .mcp-found-btn:hover { background: var(--hover); } }
+.mcp-found-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.mcp-draft-text { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 8em; overflow-y: auto; }
+.mcp-activity { list-style: none; margin: 0; padding: 10px 0; font-size: 13.5px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.mcp-refused { color: var(--muted); }
+.mcp-consent { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+.mcp-consent .space-card > p { margin: 0 0 6px; }
+.mcp-client { margin: 0 0 4px; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.mcp-consent-form { display: flex; flex-direction: column; gap: 4px; }
+.mcp-perms { margin: 0; padding-left: 20px; font-size: 14px; display: flex; flex-direction: column; gap: 2px; }
+/* A consent whose profile may send or propose replies: the warning stands out. */
+.space-banner.warn.mcp-danger { border: 2px solid var(--danger); font-weight: 600; }
+@media (pointer: coarse) {
+  .mcp-input { min-height: 44px; font-size: 16px; }
+  .mcp-check { min-height: 44px; }
+  .mcp-found-btn { min-height: 48px; }
+  .mcp-page .text-btn, .mcp-consent .text-btn { min-height: 44px; }
+}
+.mcp-slug { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; }
+.mcp-slug-base { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.mcp-slug .mcp-input { flex: 1 1 140px; width: auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* An address shown alone in a column (the consent page, the editor's fixed address): its own height, not the copy row's basis. */
+.mcp-field > .mcp-code { flex: 0 0 auto; }

@@ -32,3 +32,16 @@
   .signin-group { grid-template-columns: minmax(0, 1fr); }
   .signin-sub { padding-top: 0; }
 }
+
+/* The mobile app's pairing code (SignInSettings.tsx): the QR on white, whatever the theme, so phones read it. */
+.signin-pair {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.signin-qr {
+  background: #fff;
+  border-radius: 8px;
+  padding: 6px;
+  image-rendering: pixelated;
+}

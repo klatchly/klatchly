@@ -61,6 +61,9 @@ export default definePackage({
       attachmentSource,
       newChat,
       openLive,
+      // Threads (threads.ts): Slack's and those of any network with threads but no replies; the core reads a thread
+      // back from the chat's pages.
+      threads: {},
       // Joining and leaving Matrix rooms with the Beeper account (matrix.ts: /api/beeper/matrix/…).
       routes,
       // A verification's id is beeper-server's, not ours to log.

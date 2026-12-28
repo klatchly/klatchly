@@ -1,6 +1,7 @@
 import type { ProviderModule } from './registry.js';
 
-// The agent runtime contract (extension API 1.17): what a package that runs agents (hermes: Hermes Agent's
+// The agent runtime contract (extension API 1.17; questions a run asks, `clarify`: 2.13; `archive`: 2.14; `recover`:
+// 2.18): what a package that runs agents (hermes: Hermes Agent's
 // api_server; the agents package's own runtime on llm) offers the package that shows them (agents: the agent inside
 // a chat, the Agents space). A runtime is a provider module of this type; its consumer finds it with
 // ModuleContext.provider(<its id>) as for any provider (it `enhances` the runtime's package), and names it in its
@@ -72,6 +73,22 @@ export interface AgentRuntimeFeatures {
    * no run now, no edit, no removal. Absent: false (the tasks stay read-only).
    */
   jobsControl?: boolean;
+  /**
+   * (2.13) A run may stop to ask the user a question (RuntimeRun.onClarify, RuntimeRun.clarify): one to choose among
+   * offered answers (or several), or to write. Absent: false.
+   */
+  clarify?: boolean;
+  /**
+   * (2.14) A conversation of the consumer's can be archived (RuntimeConversations.archive): kept by the runtime, no
+   * longer listed. Absent: false.
+   */
+  archive?: boolean;
+  /**
+   * (2.18) A conversation the runtime refuses every new turn of, because it lost a turn mid-way (it restarted while
+   * the turn ran), can be taken up again (RuntimeConversations.recover). Absent: false (only a new conversation goes
+   * on).
+   */
+  recover?: boolean;
 }
 
 /** A conversation as the runtime keeps it. */
@@ -89,6 +106,11 @@ export interface RuntimeConversation {
    * Set on every conversation of RuntimeConversations.listOther: a lower-case name ("telegram", "cli"…).
    */
   source?: string;
+  /**
+   * (2.14) True when it is archived (capability `archive`): never listed, but `get` may still find it, archived here
+   * or elsewhere (the runtime's own interface). Absent: not archived.
+   */
+  archived?: boolean;
 }
 
 /** (1.19) A scheduled task of an agent (capability `jobs`), as much as a user needs to see: never its prompt. */
@@ -128,6 +150,48 @@ export interface RunApproval {
   choices: readonly string[];
 }
 
+/** (2.13) An answer a question offers (capability `clarify`). */
+export interface RunClarifyChoice {
+  label: string;
+  /** The one the agent suggests (at most one per question). */
+  recommended?: boolean;
+}
+
+/**
+ * (2.13) A question a run waits on (capability `clarify`). The user picks one of `choices` (several with
+ * `multiSelect`), or writes an answer of their own, or skips it; none offered: they write.
+ */
+export interface RunClarify {
+  /** Stable while it waits, unique in its run ([A-Za-z0-9_.:-]{1,128}): the answer and its settling name it. */
+  id: string;
+  /** Markdown, at most CLARIFY_LIMITS.question characters. */
+  question: string;
+  /** At most CLARIFY_LIMITS.choices, each label at most CLARIFY_LIMITS.choice characters, all different. */
+  choices: readonly RunClarifyChoice[];
+  multiSelect: boolean;
+  /** How long the runtime waits for the answer, in seconds, when it says (then the run goes on without it). */
+  timeoutS?: number;
+}
+
+/**
+ * (2.13) What happens to a run's questions (capability `clarify`), in order: one asked (`clarify`; several may wait at
+ * once), one that no longer waits (`clarified`: answered here or elsewhere, skipped or expired). Apart from the run's
+ * events (RuntimeRun.onClarify): a question comes while the run's own stream is silent, waiting for it.
+ */
+export type RunClarifyEvent = { type: 'clarify'; clarify: RunClarify } | { type: 'clarified'; id: string };
+
+/** (2.13) An answer: offered labels (exactly one unless the question is multiSelect), a text of the user's own, or none. */
+export type RunClarifyAnswer = { choices: readonly string[] } | { text: string } | { skip: true };
+
+/** (2.13) The bounds of a question and of its answer: a runtime clips what it reads to them, the consumer checks them. */
+export const CLARIFY_LIMITS = {
+  question: 4000,
+  choices: 4,
+  choice: 500,
+  /** A written answer. */
+  answer: 2000,
+} as const;
+
 /** One event of a run, in order. The run is over when the stream ends. */
 export type RunEvent =
   | { type: 'delta'; delta: string }
@@ -145,6 +209,17 @@ export interface RuntimeRun {
   stop?(): Promise<void>;
   /** Capability `approvals`: answers the pending request, once or deny (never wider). Status 409: none. */
   approve?(choice: 'once' | 'deny'): Promise<void>;
+  /**
+   * (2.13) Capability `clarify`: who receives the run's questions (RunClarifyEvent), set by the consumer right after
+   * send() and before it reads `events` (undefined: nobody; a runtime may then not look for them). Never called once
+   * the run's events have ended.
+   */
+  onClarify?(handler: ((e: RunClarifyEvent) => void) | undefined): void;
+  /**
+   * (2.13) Capability `clarify`: answers the question `id` the run waits on (the consumer has checked the answer
+   * against it). Status 409: it no longer waits.
+   */
+  clarify?(id: string, answer: RunClarifyAnswer): Promise<void>;
 }
 
 /** Capability `conversations`. Each call names the agent the conversation lives on. */
@@ -157,6 +232,17 @@ export interface RuntimeConversations {
   /** Capability `organize`: title (blank: the runtime's own) and pin. */
   update?(agent: string, id: string, patch: { title?: string; pinned?: boolean }): Promise<RuntimeConversation>;
   remove(agent: string, id: string): Promise<void>;
+  /**
+   * (2.14) Capability `archive`: the conversation (one of the consumer's, never of listOther) is kept by the runtime
+   * but no longer listed (list, get may still find it). Status 404: no such conversation.
+   */
+  archive?(agent: string, id: string): Promise<void>;
+  /**
+   * (2.18) Capability `recover`: the conversation's lost turn (one the runtime no longer knows the end of, so that it
+   * refuses every new turn) is given up, never replayed, and turns refused meanwhile are dropped, so that the next
+   * turn runs. `not_needed`: no lost turn found. Status 404: no such conversation.
+   */
+  recover?(agent: string, id: string): Promise<'recovered' | 'not_needed'>;
   /** Also for a conversation of listOther (capability `otherSources`), with the id it gave. */
   history(agent: string, id: string): Promise<ConversationItem[]>;
   /**
@@ -174,6 +260,38 @@ export interface RuntimeConversations {
   send(agent: string, id: string, message: RuntimeMessage, opts: { helpers: readonly string[] }): RuntimeRun;
 }
 
+/**
+ * (2.12) How a posted message is announced: `urgent` a notification with sound, `normal` a silent one where the
+ * device allows it, `quiet` none (unread only). Absent: as before 2.12 (a notification with sound).
+ */
+export type InboundPriority = 'urgent' | 'normal' | 'quiet';
+/** (2.12) A button under a posted message: tapping it sends `reply` as the user's own message, once. */
+export interface InboundAction {
+  label: string;
+  reply: string;
+}
+/** (2.12) A file a posted message carries, decoded (its type one of INBOUND_LIMITS.attachmentTypes). */
+export interface InboundAttachment {
+  name: string;
+  mime: string;
+  data: Uint8Array;
+}
+/**
+ * (2.12) The bounds of what an agent may post: a runtime checks them where it reads its agents' messages, the
+ * consumer again (and the attachments' content, by their first bytes) before it keeps anything.
+ */
+export const INBOUND_LIMITS = {
+  text: 20_000,
+  actions: 4,
+  actionLabel: 24,
+  actionReply: 200,
+  attachments: 3,
+  /** Decoded, all the message's attachments together. */
+  attachmentBytes: 5 * 1024 * 1024,
+  attachmentName: 120,
+  attachmentTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf'],
+} as const;
+
 /** A message an agent posts itself (capability `inbound`), already authenticated by the runtime. */
 export interface InboundMessage {
   agent: string;
@@ -181,7 +299,14 @@ export interface InboundMessage {
   id: string | null;
   /** A conversation id it names, "main", or null. */
   conversation: string | null;
+  /** Markdown; may be empty (2.12) when it carries attachments. */
   text: string;
+  /** (2.12) Absent: announced as before. */
+  priority?: InboundPriority;
+  /** (2.12) At most INBOUND_LIMITS.actions. */
+  actions?: readonly InboundAction[];
+  /** (2.12) At most INBOUND_LIMITS.attachments. */
+  attachments?: readonly InboundAttachment[];
 }
 
 /** The consumer's answer: where it landed (`mirror`: the conversation the runtime may copy it into, or null). */

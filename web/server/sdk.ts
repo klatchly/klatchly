@@ -99,6 +99,9 @@ export {
   type ReceiptSupport,
   type SourceEvent,
   type SourceFeed,
+  type ThreadPage,
+  type ThreadSummary,
+  type ThreadSupport,
   type UploadOutcome,
 } from './connector.js';
 export type { Upstream } from './ranges.js';
@@ -126,14 +129,22 @@ export {
   type ServerPackage,
   type ServerSpace,
 } from './registry.js';
-// The agent runtime contract (1.17; RuntimeJob and the optional capabilities otherSources, jobs, readSync: 1.19; jobsControl with pauseJob / resumeJob: 1.20): a provider that runs agents, for the package that shows them.
+// The agent runtime contract (1.17; RuntimeJob and the optional capabilities otherSources, jobs, readSync: 1.19; jobsControl with pauseJob / resumeJob: 1.20; a posted message's priority, actions and attachments: 2.12; questions a run asks, clarify: 2.13): a provider that runs agents, for the package that shows them.
+export { CLARIFY_LIMITS, INBOUND_LIMITS } from './agentruntime.js';
 export type {
   AgentRuntime,
   AgentRuntimeFeatures,
   ConversationItem,
+  InboundAction,
+  InboundAttachment,
   InboundMessage,
+  InboundPriority,
   InboundResult,
   RunApproval,
+  RunClarify,
+  RunClarifyAnswer,
+  RunClarifyChoice,
+  RunClarifyEvent,
   RunEvent,
   RuntimeAgent,
   RuntimeAgentStatus,

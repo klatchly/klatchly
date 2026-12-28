@@ -38,6 +38,9 @@ function loadConfig() {
     tls: tlsCert && tlsKey ? { cert: tlsCert, key: tlsKey } : undefined,
     // Sign-in through an OIDC provider (oidc.ts), next to the passkeys: off unless KLATCHLY_OIDC_ISSUER is set.
     oidc: parseOidc(process.env, origin),
+    // Pairing a native mobile app and its step-up (pairing.ts, appstepup.ts): off unless KLATCHLY_MOBILE_APP is set
+    // (1, true, yes or on), since the app is not published; off, their routes are not mounted and Settings hides them.
+    mobileApp: /^(1|true|yes|on)$/i.test(process.env.KLATCHLY_MOBILE_APP ?? ''),
   };
 }
 

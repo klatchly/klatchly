@@ -119,6 +119,15 @@ a { color: inherit; }
 @media (hover: hover) { .gate-provider:hover:not(:disabled) { border-color: var(--accent); } }
 .gate-provider:active:not(:disabled) { transform: scale(0.98); }
 .gate-provider:disabled { opacity: 0.5; cursor: default; }
+/* A paired app's step-up page (Auth.tsx AppStepUp): one line, then Confirm and Cancel. */
+.gate-text { margin: 0; max-width: 340px; text-align: center; font-size: 15px; line-height: 1.45; color: var(--text); }
+.gate-actions { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: 100%; max-width: 320px; }
+.gate-secondary { box-shadow: none; background: transparent; }
+.gate-sub { margin-top: -28px; font-size: 13px; color: var(--muted); }
+.gate-warn {
+  margin: 0; max-width: 340px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--danger);
+  color: var(--danger); font-size: 14px; line-height: 1.4; text-align: center;
+}
 @keyframes pulse { 50% { opacity: 0.4; } }
 @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
 

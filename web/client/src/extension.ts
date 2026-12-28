@@ -109,6 +109,35 @@ export interface ConnectorUI extends ConnectorTraits {
   setup?: {
     Panel: Chunk<ComponentType>;
   };
+  /**
+   * Its own way to save the edit of a message of its chats, for a network whose edit is not a text replaced in place
+   * (Zalo has none: its apps recall the message and send the new text as a new one). The core still says when Edit
+   * shows (the chat's capabilities: `edit`, `editMaxAge`) and runs the editor; on save it closes the editor and calls
+   * `save` instead of its own (the text replaced in place, then the server's edit, the old text back on a failure).
+   * On the launch path: a function, which may import a chunk of its own. (2.15.0)
+   */
+  messageEdit?: {
+    save: (edit: ConnectorMessageEdit) => void;
+  };
+}
+
+/** An edit saved by a connector (ConnectorUI.messageEdit): the message, the new text and what may be done. (2.15.0) */
+export interface ConnectorMessageEdit {
+  chatID: string;
+  /** The message as it was before the edit. */
+  message: Message;
+  /** The new text, as the editor gives it to the core's own save (Markdown). */
+  text: string;
+  /** The server's edit: PUT /api/chats/:id/messages/:mid with the text (the connector's ConnectorShape.edit). Rejects with an HttpError. */
+  submit: () => Promise<void>;
+  /** Changes how the message shows until the conversation is read again (e.g. `isDeleted` while it is recalled). */
+  patch: (change: Partial<Pick<Message, 'text' | 'isDeleted' | 'editedTimestamp'>>) => void;
+  /** Reads the conversation's messages again, after `delayMs` (default: now). */
+  refresh: (delayMs?: number) => void;
+  /** Puts this text into the composer's field to edit (ComposerApi.fill). */
+  fill: (text: string) => void;
+  /** Shows a short line in the conversation's toast. */
+  notify: (message: string) => void;
 }
 
 /** A connector's setup as an accounts page gets it (sdk useConnectorSetups). (2.5.0) */
@@ -268,6 +297,33 @@ export interface MessageMenuSlotProps extends MessageSlotProps {
   close: () => void;
 }
 
+/**
+ * The back of a message's bubble (2.19.0): a double-click (double-tap on a touch screen) on a bubble with text turns
+ * it over to show what the augmentation puts behind it (writing: the message's translation), and again back to the
+ * front. The core draws the card and its turn (a 3D turn around the vertical axis, a cross-fade under reduced motion;
+ * the size of the bubble goes smoothly from one face to the other), hides the face turned away from assistive
+ * technologies, and leaves the gesture's meaning to `toggle`. Only the first augmentation of the build with a `flip`
+ * gets the gesture. A build without one keeps the double-click's quick reaction.
+ */
+export interface MessageFlip {
+  /**
+   * Which face this message shows: a hook on the launch path (read a small store; the chunk may not be loaded yet).
+   * `busy`: the back is on its way (the front sways a little, aria-busy) and turns once it arrives.
+   */
+  useFlip: (chatID: string, m: Message) => { flipped: boolean; busy?: boolean };
+  /**
+   * The gesture on this message's bubble (launch path; it may load its chunk to do the work): turn it over or back,
+   * or ask for its back. Returns false when this message has no back (the gesture then does nothing).
+   */
+  toggle: (chatID: string, m: Message) => boolean;
+  /**
+   * The back face's content, drawn while it shows and during a turn, inside a box like the bubble's (`.flip-back`:
+   * its padding, corners and shadow; the augmentation's stylesheet may give it its own colour, e.g.
+   * `.flip-back:has(> .its-root)`). `own`: we sent the message.
+   */
+  Back: Chunk<ComponentType<MessageSlotProps & { own: boolean }>>;
+}
+
 /** A conversation-level slot (header, per-chat mount). Read-only chats get them too: the slot decides. */
 export interface ConversationSlotProps {
   chatID: string;
@@ -320,6 +376,8 @@ export interface AugmentationUI {
     /** Under the text in the bubble (a caption's message for an album), not while it is edited. `own`: we sent it. */
     Below?: Chunk<ComponentType<MessageSlotProps & { own: boolean }>>;
     Menu?: Chunk<ComponentType<MessageMenuSlotProps>>;
+    /** The back of the bubble, turned to by a double-click / double-tap (MessageFlip). (2.19.0) */
+    flip?: MessageFlip;
   };
   /**
    * Its message.Menu also in the menu of an audio attachment (MessageMenuSlotProps.audio set), even without text.
